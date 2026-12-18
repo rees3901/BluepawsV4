@@ -95,9 +95,10 @@ remain open. A valid tag alone cannot establish freshness.
 ## Rollout and test
 
 The Wio SX1262 is receive-only. Existing collar transmitters, legacy receivers,
-HTTPS presence JSON, backend ingest and stored records keep their existing
+HTTPS presence JSON and stored records keep their existing
 formats. Switch a test sender to the shared encoder and provision matching keys
-before over-the-air tests. Coordinate backend support before enabling relay.
+before over-the-air tests. Supabase accepts v3 collar reports over LTE and LoRa, including offline replay.
+Wio forwarding and v3 collar transmission still need enabling separately.
 Do not provision production keys in source control.
 
 Run `node tools/test_home_hub_core.mjs` and build `hub/esp-idf-wio` with
@@ -111,3 +112,21 @@ ff244d740e000402010340e20100ffff0000000000000000fd353699e3600745
 
 This is a report from 04A7 to 0020 with sequence 65535, altitude −42 m,
 3700 mV and valid 0% SOC. The following wake check-in can use sequence zero.
+
+## Supabase transport
+
+POST to `ingest-position` with the existing device or gateway bearer. Send
+`format: "data_payload_v3"`, `payload_b64` containing the original 64 bytes
+and either `cellular_direct` / `lte` or `lora_hub` / `lora` as ingest_path
+and link_type. LoRa also requires gateway_guid16 (four hex digits) and
+gateway_rx_time_unix. For offline replay send the same LoRa wrapper inside
+`ingest-position-batch` items with a positive local_id. The format may be
+omitted when dispatching by version. Legacy v1.2 wrappers remain supported.
+
+The existing service-only SQL functions validate the tag using Vault.
+Observations retain the signed frame, message_type, payload_flags, validity
+and optional measurements in the existing schema. The flags and tx_reason
+columns use dashboard-compatible codes (report 0, requested 3, wake 7).
+No-time packets use zero for wire time and receipt time for recorded_at.
+Only timed fixes produce map positions. Positions include valid battery SOC.
+No v3 command is claimed or acknowledged through telemetry.

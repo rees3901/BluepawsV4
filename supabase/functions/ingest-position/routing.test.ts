@@ -6,6 +6,7 @@ import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
 import { createHmac, createHash } from "node:crypto";
 import test from "node:test";
+import { commandEnvelope } from "./device-commands.ts";
 import * as tlv from "./tlv.ts";
 
 const TOKEN = "synthetic-collar-bearer-".repeat(2);
@@ -74,21 +75,25 @@ function harness(options: { family?: string | null; enabled?: boolean; lookupErr
     },
   };
   runInNewContext(code, {
-    ...tlv, crypto, TextEncoder, Response, console: { error() {}, warn() {} },
+    ...tlv, commandEnvelope, crypto, TextEncoder, Response, console: { error() {}, warn() {} },
     createClient: () => db,
     Deno: { env: { get: () => "synthetic-only" }, serve: (fn: typeof handler) => { handler = fn; } },
   });
   return {
     get ingestions() { return ingestions; },
     get gatewayLookups() { return gatewayLookups; },
-    async send(destination = 16, route = "cellular_direct", token = TOKEN, corrupt = false) {
-      const raw = packet(destination);
-      if (corrupt) raw[39] ^= 1;
+    async send(destination = 16, route = "cellular_direct", token = TOKEN, corrupt = false, v3 = false) {
+      const raw = v3 ? new Uint8Array(64) : packet(destination);
+      if (v3) {
+        raw.set([3, 233, 3, destination, 0, 42, 0, 3]);
+        raw.set(createHmac("sha256", KEY).update(raw.subarray(0, 56)).digest().subarray(0, 8), 56);
+      }
+      if (corrupt) raw[raw.length - 1] ^= 1;
       const wrapper = route === "cellular_direct" ? { link_type: "lte" } :
         { link_type: "lora", gateway_guid16: "0010", gateway_rx_time_unix: 1_786_537_811 };
       return handler!(new Request("https://local.invalid/ingest-position", {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-        body: JSON.stringify({ format: "tlv", ingest_path: route, ...wrapper, payload_b64: tlv.bytesToBase64(raw) }),
+        body: JSON.stringify({ format: v3 ? "data_payload_v3" : "tlv", ingest_path: route, ...wrapper, payload_b64: tlv.bytesToBase64(raw) }),
       }));
     },
   };
@@ -132,4 +137,37 @@ test("routing does not bypass bearer/HMAC checks or permit another relay", async
   assert.equal((await h.send(32, "lora_hub", HUB_TOKEN)).status, 400);
   assert.equal(h.ingestions, 0);
   assert.equal((await h.send(16, "cellular_direct", TOKEN, true)).status, 401);
+});
+
+test("v3 check-in deduplicates across transports and rejects an incorrect tag", async () => {
+  const h = harness();
+  const first = await h.send(16, "cellular_direct", TOKEN, false, true);
+  assert.equal(first.status, 201);
+  assert.equal((await first.json()).format, "data_payload_v3");
+  assert.equal((await h.send(16, "lora_hub", HUB_TOKEN, false, true)).status, 200);
+  assert.equal((await h.send(16, "cellular_direct", TOKEN, true, true)).status, 401);
+});
+
+test("Wio reference packet, fixed length, optional fields and control separation", () => {
+  const raw = Buffer.from("03a7042000ffff0052677c6a00001101fffff532f01eca48aafe0c00090008d6ff244d740e000402010340e20100ffff0000000000000000fd353699e3600745","hex");
+  const p = tlv.parseTlvPacket(raw);
+  assert.equal(p.longitude, -2.2394678);
+  assert.equal(p.latitude, 51.9058165);
+  assert.equal(p.tlvs.altitude_m, -42);
+  assert.equal(p.tlvs.battery_soc_pct, 0);
+  assert.equal(p.timeUnix, 1786537810);
+  assert.equal(p.flags, 13);
+  assert.equal(p.messageSequenceId, 65535);
+  assert.throws(() => tlv.parseTlvPacket(raw.subarray(0,63)));
+  for (const [offset,value] of [[7,1],[7,2],[7,5],[15,16],[37,101],[48,1],[55,1],[16,0]]) {
+    const bad = Buffer.from(raw);
+    bad[offset] = value;
+    assert.throws(() => tlv.parseTlvPacket(bad));
+  }
+  raw.fill(0,8,56);
+  raw[7] = 3;
+  const wake = tlv.parseTlvPacket(raw);
+  assert.equal(wake.batteryMillivolts, null);
+  assert.equal(wake.latitude, null);
+  assert.equal(wake.txReason, 7);
 });

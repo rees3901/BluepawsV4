@@ -92,7 +92,7 @@ Deno.serve(async (request: Request) => {
         }, 400);
       }
       if (
-        parsed.metadata.gatewayRxTimeUnix * 1_000 >
+        Math.max(parsed.packet.timeUnix, parsed.metadata.gatewayRxTimeUnix) * 1_000 >
           Date.now() + MAX_FUTURE_SKEW_MS
       ) {
         return json({
