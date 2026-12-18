@@ -509,8 +509,9 @@ bool apply_mode(bluepaws::hub::CommunicationsMode mode)
         bluepaws::settings_store::save(settings);
         return false;
     }
-    bluepaws::bluetooth::apply(settings.bluetooth_enabled,
-                               settings.communications_mode);
+    // Stop immediately on departure. Only the live network state may enable Home.
+    if (settings.communications_mode != bluepaws::hub::CommunicationsMode::Home)
+        bluepaws::bluetooth::apply(settings.bluetooth_enabled, settings.communications_mode);
     return true;
 }
 
@@ -1259,7 +1260,7 @@ void service_start_task(void *)
     cloud_authorized = bluepaws::cloud::start(settings);
     vTaskDelay(pdMS_TO_TICKS(2500));
     if (!bluepaws::bluetooth::start(settings.bluetooth_enabled,
-                                    settings.communications_mode)) {
+                                    bluepaws::cloud::status().effective_mode)) {
         ESP_LOGE(kTag, "Bluetooth control failed to start");
     }
     if (!bluepaws::web::start()) ESP_LOGE(kTag, "Local dashboard failed to start");
