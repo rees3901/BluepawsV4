@@ -26,8 +26,16 @@ bool attach(int address, i2c_master_dev_handle_t &dev) {
     i2c_device_config_t cfg{};
     cfg.device_address = address;
     cfg.scl_speed_hz = 100000;
-    return i2c_master_probe(bus,address,50)==ESP_OK &&
-           i2c_master_bus_add_device(bus,&cfg,&dev)==ESP_OK;
+    // A warm USB reset can leave the peripheral bus busy during boot.
+    for (int attempt=0; attempt<4; ++attempt) {
+        const auto result=i2c_master_probe(bus,address,75);
+        if (result==ESP_OK) return i2c_master_bus_add_device(bus,&cfg,&dev)==ESP_OK;
+        if (result==ESP_ERR_TIMEOUT) i2c_master_bus_reset(bus);
+        vTaskDelay(pdMS_TO_TICKS(60));
+    }
+    ESP_LOGW(tag,"I2C device 0x%02x unavailable",address);
+    return false;
+
 }
 bool reg(i2c_master_dev_handle_t dev, uint8_t addr, uint8_t value) {
     uint8_t data[]{addr,value};
@@ -42,7 +50,9 @@ bool power() {
     cfg.scl_io_num = GPIO_NUM_48;
     cfg.clk_source = I2C_CLK_SRC_DEFAULT;
     cfg.flags.enable_internal_pullup = true;
-    if (i2c_new_master_bus(&cfg,&bus)!=ESP_OK || !attach(0x21,expander)) return false;
+    if (i2c_new_master_bus(&cfg,&bus)!=ESP_OK) return false;
+    delay_ms(150);
+    if (!attach(0x21,expander)) return false;
     // P0.0-2 inputs, GT911 INT low selects 0x5d. Keep USB OTG and audio off.
     // P1.7 enables the battery divider. Keep it high across GNSS reset.
     if (!reg(expander,2,0x30) || !reg(expander,3,0xe2) ||
@@ -62,7 +72,8 @@ bool send(uint8_t cmd, const void *data=nullptr, size_t len=0, bool pixels=false
     t.cmd = pixels ? 0x32 : 2;
     t.addr = cmd << 8;
     t.length = len*8;
-    t.tx_buffer = data;
+    // Command-only rows (e.g. sleep out) must omit the SPI data phase.
+    t.tx_buffer = len ? data : nullptr;
     if (pixels) t.flags = SPI_TRANS_MODE_QIO;
     return spi_device_polling_transmit(lcd,&t)==ESP_OK;
 }
