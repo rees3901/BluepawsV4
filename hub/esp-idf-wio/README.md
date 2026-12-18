@@ -12,7 +12,7 @@ Before replacing Meshtastic, export its configuration and make a verified
 full flash backup. Keep that backup private. Do not reuse a previous COM port
 without checking the attached board. No SD formatting is performed.
 
-- LVGL renders the compact S3 interface at 480×320 and scales to 320×240.
+- LVGL renders at native 320×240 with matching touch and map coordinates.
   Verify orientation, RGB order, four touch corners and keyboard usability.
 - Use a FAT32 microSD with the BluePaws road pack at
   /bluepaws/maps/layers/osm-road-100km/tiles/{z}/{x}/{y}.jpg.

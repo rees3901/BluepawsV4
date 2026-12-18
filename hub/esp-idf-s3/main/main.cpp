@@ -40,9 +40,18 @@ namespace {
 constexpr char kTag[] = "bluepaws_s3";
 constexpr bluepaws::map::GeoPoint kHome{51.905879, -2.239486};
 constexpr char kTileRoot[] = "/sdcard/bluepaws/maps/layers/osm-road-100km/tiles";
+#ifdef BLUEPAWS_WIO
+constexpr bool kWio = true;
+#else
+constexpr bool kWio = false;
+#endif
+constexpr int kWidth = kWio ? 320 : 480;
+constexpr int kHeight = kWio ? 240 : 320;
 constexpr int kHeaderHeight = 54;
-constexpr int kMapHeight = 266;
-constexpr int kDrawerWidth = 188;
+// Settings keep their vertical spacing and scroll on the smaller screen.
+constexpr int settings_x(int x) { return x * kWidth / 480; }
+constexpr int kMapHeight = kHeight - kHeaderHeight;
+constexpr int kDrawerWidth = kWio ? 152 : 188;
 constexpr std::size_t kTileSlots = 9;
 constexpr std::array<uint32_t, bluepaws::kMaximumCats> kMarkerColours{
     0x18B8E8, 0xFF6B52, 0x20D6A2, 0xFFB000,
@@ -52,7 +61,7 @@ constexpr std::array<uint32_t, bluepaws::kMaximumCats> kMarkerColours{
 bluepaws::CatStore store;
 bluepaws::CatSimulator simulator{kHome};
 bluepaws::hub::Settings settings = bluepaws::hub::defaultSettings();
-bluepaws::map::Viewport viewport{480, kMapHeight, kHome, 15};
+bluepaws::map::Viewport viewport{kWidth, kMapHeight, kHome, 15};
 bool cloud_authorized = false;
 bool sd_mounted = false;
 bool drawer_open = true;
@@ -167,6 +176,13 @@ lv_obj_t *make_control(lv_obj_t *parent, const char *text, int x, int y,
                        int width, int height, lv_event_cb_t callback)
 {
     lv_obj_t *button = lv_button_create(parent);
+    const bool compact = kWio && (parent == settings_body || parent == settings_overlay ||
+                                  parent == editor_overlay);
+    if (compact) {
+        x = settings_x(x);
+        width = settings_x(width);
+    }
+    if (kWio) lv_obj_set_style_pad_all(button, 0, 0);
     lv_obj_set_pos(button, x, y);
     lv_obj_set_size(button, width, height);
     lv_obj_set_style_bg_color(button, lv_color_hex(0x102638), 0);
@@ -175,7 +191,8 @@ lv_obj_t *make_control(lv_obj_t *parent, const char *text, int x, int y,
     lv_obj_set_style_border_color(button, lv_color_hex(0x5DDDF0), 0);
     lv_obj_set_style_radius(button, 8, 0);
     lv_obj_add_event_cb(button, callback, LV_EVENT_CLICKED, nullptr);
-    lv_obj_t *label = make_label(button, text, 0xFFFFFF, &lv_font_montserrat_18);
+    lv_obj_t *label = make_label(button, text, 0xFFFFFF,
+                                 compact ? &lv_font_montserrat_14 : &lv_font_montserrat_18);
     lv_obj_center(label);
     return button;
 }
@@ -334,7 +351,7 @@ void refresh_markers()
             cat->last_valid_latitude_e7 / 1.0e7,
             cat->last_valid_longitude_e7 / 1.0e7,
         });
-        if (point.x < -18 || point.y < -18 || point.x > 498 ||
+        if (point.x < -18 || point.y < -18 || point.x > kWidth + 18 ||
             point.y > kMapHeight + 18) {
             lv_obj_add_flag(markers[i], LV_OBJ_FLAG_HIDDEN);
             continue;
@@ -476,7 +493,7 @@ void home_clicked(lv_event_t *)
                                cat->last_valid_longitude_e7 / 1.0e7};
         }
     }
-    const auto fit = bluepaws::map::fitPoints(points.data(), count, 480,
+    const auto fit = bluepaws::map::fitPoints(points.data(), count, kWidth,
                                                kMapHeight, 42, 5, 17);
     if (fit.valid) {
         viewport.setCenter(fit.center);
@@ -632,7 +649,7 @@ void update_runtime()
         : (cloud.effective_mode == bluepaws::hub::CommunicationsMode::OffGrid
             ? "Local AP" : "Connecting");
     lv_label_set_text_fmt(network_label, "%s%s", link,
-        cloud.wifi_station_connected ? " connected" : "");
+        !kWio && cloud.wifi_station_connected ? " connected" : "");
     lv_label_set_text(wifi_status_label, LV_SYMBOL_WIFI);
     lv_obj_set_style_text_color(wifi_status_label,
         lv_color_hex(cloud.wifi_station_connected
@@ -662,7 +679,7 @@ void update_runtime()
         if (cat != nullptr && now_ms - cat->latest.received_at_ms <= 3600000U) ++recent;
     }
 #ifdef BLUEPAWS_WIO
-    lv_label_set_text_fmt(safety_label, "%u seen in last hour", recent);
+    lv_label_set_text_fmt(safety_label, "%u seen\nlast hour", recent);
     lv_label_set_text(summary_label, wio_status());
 #else
     if (store.size() > 0 && recent == store.size()) {
@@ -684,6 +701,15 @@ void update_runtime()
             continue;
         }
         lv_obj_remove_flag(drawer_rows[i], LV_OBJ_FLAG_HIDDEN);
+        if (kWio) {
+            lv_label_set_text_fmt(lv_obj_get_child(drawer_rows[i], 0), "%u  %s",
+                                  static_cast<unsigned>(i + 1), cat->name);
+            lv_label_set_text_fmt(lv_obj_get_child(drawer_rows[i], 1),
+                                  "%s  %d dBm\n%lus ago", collar_battery(cat->latest),
+                                  cat->latest.rssi,
+                                  static_cast<unsigned long>((now_ms - cat->latest.received_at_ms) / 1000U));
+            continue;
+        }
         lv_label_set_text_fmt(lv_obj_get_child(drawer_rows[i], 0),
                               "%u  %s\n%s  %d dBm  %lus",
                               static_cast<unsigned>(i + 1), cat->name,
@@ -732,7 +758,7 @@ void editor_saved(lv_event_t *)
                  : (value[0] != '\0' && !bluepaws::hub::validSsid(value))) {
         lv_label_set_text(editor_error, password
             ? "Password: blank or 8-63 characters"
-            : "Wi-Fi name must be 32 characters or fewer");
+            : (kWio ? "Wi-Fi name: max 32 characters" : "Wi-Fi name must be 32 characters or fewer"));
         return;
     }
     bluepaws::hub::Settings proposed = settings;
@@ -770,7 +796,7 @@ void open_editor(uint8_t field)
     const char *value = password ? network.password : network.ssid;
     if (editor_overlay == nullptr) {
         editor_overlay = make_panel(lv_screen_active(), 0x0B1C2A, 0);
-        lv_obj_set_size(editor_overlay, 480, 320);
+        lv_obj_set_size(editor_overlay, kWidth, kHeight);
         lv_obj_add_flag(editor_overlay, LV_OBJ_FLAG_FLOATING);
         editor_title = make_label(editor_overlay, "Wi-Fi", 0xFFFFFF,
                                    &lv_font_montserrat_18);
@@ -778,23 +804,29 @@ void open_editor(uint8_t field)
         make_control(editor_overlay, "Cancel", 276, 4, 90, 38, editor_closed);
         make_control(editor_overlay, "Save", 374, 4, 96, 38, editor_saved);
         editor_input = lv_textarea_create(editor_overlay);
-        lv_obj_set_pos(editor_input, 10, 50);
-        lv_obj_set_size(editor_input, 410, 43);
+        lv_obj_set_pos(editor_input, kWio ? 6 : 10, kWio ? 45 : 50);
+        lv_obj_set_size(editor_input, kWio ? 272 : 410, kWio ? 39 : 43);
         lv_textarea_set_one_line(editor_input, true);
         lv_textarea_set_max_length(editor_input, 64);
         editor_visibility = make_control(editor_overlay,
-            LV_SYMBOL_EYE_CLOSE, 427, 51, 43, 41, editor_visibility_clicked);
+            LV_SYMBOL_EYE_CLOSE, 427, kWio ? 45 : 51, 43, 41, editor_visibility_clicked);
         editor_error = make_label(editor_overlay, "", 0xF1C45A,
                                    &lv_font_montserrat_14);
-        lv_obj_set_pos(editor_error, 10, 96);
+        lv_obj_set_pos(editor_error, kWio ? 6 : 10, kWio ? 85 : 96);
         lv_obj_t *keyboard = lv_keyboard_create(editor_overlay);
-        lv_obj_set_pos(keyboard, 7, 122);
-        lv_obj_set_size(keyboard, 466, 191);
+        lv_obj_set_pos(keyboard, kWio ? 2 : 7, kWio ? 106 : 122);
+        lv_obj_set_size(keyboard, kWio ? 314 : 466, kWio ? 130 : 191);
+        if (kWio) {
+            lv_obj_set_style_text_font(editor_title, &lv_font_montserrat_14, 0);
+            lv_obj_set_style_pad_all(editor_input, 5, 0);
+            lv_obj_set_style_pad_all(keyboard, 1, 0);
+            lv_obj_set_style_pad_gap(keyboard, 2, 0);
+        }
         lv_keyboard_set_textarea(keyboard, editor_input);
     }
     lv_label_set_text(editor_title, primary
         ? (password ? "Home Wi-Fi password" : "Home Wi-Fi name")
-        : (password ? "Portable Wi-Fi password" : "Portable Wi-Fi name"));
+        : (password ? (kWio ? "Portable password" : "Portable Wi-Fi password") : "Portable Wi-Fi name"));
     lv_textarea_set_text(editor_input, value);
     lv_textarea_set_max_length(editor_input, password ? 64 : 32);
     lv_textarea_set_password_mode(editor_input, password);
@@ -907,12 +939,16 @@ void show_settings_tab(uint8_t tab)
         settings_status = make_label(settings_body, "Checking Wi-Fi...",
                                       0x9CDBE8, &lv_font_montserrat_14);
         lv_obj_set_pos(settings_status, 7, 5);
-        lv_obj_set_width(settings_status, 440);
+        lv_obj_set_width(settings_status, kWio ? 290 : 440);
+        if (kWio) {
+            lv_obj_set_height(settings_status, 19);
+            lv_label_set_long_mode(settings_status, LV_LABEL_LONG_DOT);
+        }
         make_control(settings_body, "Scan", 7, 36, 88, 40, wifi_scan_clicked);
         scan_dropdown = lv_dropdown_create(settings_body);
         lv_dropdown_set_options(scan_dropdown, "No scan results");
-        lv_obj_set_pos(scan_dropdown, 105, 36);
-        lv_obj_set_size(scan_dropdown, 341, 40);
+        lv_obj_set_pos(scan_dropdown, kWio ? 70 : 105, 36);
+        lv_obj_set_size(scan_dropdown, kWio ? 226 : 341, 40);
         make_control(settings_body, "Use for home", 7, 84, 214, 40,
                      wifi_use_clicked);
         lv_obj_t *portable = make_control(settings_body, "Use for portable",
@@ -939,6 +975,7 @@ void show_settings_tab(uint8_t tab)
             "Choose Home, Portable or Off-Grid from the top bar.",
             0xA9D6E1, &lv_font_montserrat_14);
         lv_obj_set_pos(mode, 8, 36);
+        if (kWio) lv_obj_set_width(mode, 290);
         lv_obj_t *button = make_control(settings_body,
             settings.bluetooth_enabled ? "Bluetooth: On" : "Bluetooth: Off",
             8, 74, 439, 44, bluetooth_clicked);
@@ -951,7 +988,7 @@ void show_settings_tab(uint8_t tab)
         lv_dropdown_set_selected(dropdown,
             static_cast<uint32_t>(settings.reporting_profile));
         lv_obj_set_pos(dropdown, 8, 157);
-        lv_obj_set_size(dropdown, 439, 42);
+        lv_obj_set_size(dropdown, kWio ? 291 : 439, 42);
         lv_obj_add_event_cb(dropdown, reporting_changed,
                             LV_EVENT_VALUE_CHANGED, nullptr);
     } else if (tab == 2) {
@@ -960,7 +997,7 @@ void show_settings_tab(uint8_t tab)
         lv_obj_set_pos(title, 8, 10);
         auto *slider = lv_slider_create(settings_body);
         lv_obj_set_pos(slider, 22, 69);
-        lv_obj_set_size(slider, 342, 24);
+        lv_obj_set_size(slider, kWio ? 213 : 342, 24);
         lv_slider_set_range(slider, 10, 100);
         lv_slider_set_value(slider, settings.brightness_percent, LV_ANIM_OFF);
         lv_obj_add_event_cb(slider, brightness_changed,
@@ -969,7 +1006,7 @@ void show_settings_tab(uint8_t tab)
                             LV_EVENT_RELEASED, nullptr);
         brightness_value = make_label(settings_body, "", 0x9CDBE8,
                                       &lv_font_montserrat_18);
-        lv_obj_set_pos(brightness_value, 386, 64);
+        lv_obj_set_pos(brightness_value, kWio ? 245 : 386, 64);
         lv_label_set_text_fmt(brightness_value, "%u%%",
                               settings.brightness_percent);
         auto *note = make_label(settings_body,
@@ -980,7 +1017,7 @@ void show_settings_tab(uint8_t tab)
 #endif
             0x9CDBE8, &lv_font_montserrat_14);
         lv_obj_set_pos(note, 8, 125);
-        lv_obj_set_width(note, 438);
+        lv_obj_set_width(note, kWio ? 290 : 438);
         lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
     } else if (tab == 3) {
         for (std::size_t i = 0; i < settings_cat_labels.size(); ++i) {
@@ -988,18 +1025,23 @@ void show_settings_tab(uint8_t tab)
                 0xFFFFFF, &lv_font_montserrat_14);
             lv_obj_set_pos(settings_cat_labels[i], 10,
                 7 + static_cast<int>(i) * 35);
-            lv_obj_set_width(settings_cat_labels[i], 430);
+            lv_obj_set_width(settings_cat_labels[i], kWio ? 288 : 430);
+            if (kWio) {
+                lv_obj_set_height(settings_cat_labels[i], 19);
+                lv_label_set_long_mode(settings_cat_labels[i], LV_LABEL_LONG_DOT);
+            }
         }
         refresh_settings_status(bluepaws::cloud::status());
     } else {
         info_label = make_label(settings_body, "", 0xB5DAE4,
                                  &lv_font_montserrat_14);
         lv_obj_set_pos(info_label, 9, 8);
-        lv_obj_set_width(info_label, 438);
+        lv_obj_set_width(info_label, kWio ? 290 : 438);
         lv_label_set_long_mode(info_label, LV_LABEL_LONG_WRAP);
 #ifdef BLUEPAWS_WIO
         battery_detail = make_label(settings_body, "", 0xFFFFFF, &lv_font_montserrat_18);
-        lv_obj_set_pos(battery_detail, 9, 170);
+        lv_obj_set_pos(battery_detail, 9, 198);
+        lv_obj_set_width(battery_detail, 290);
         refresh_battery();
 #endif
         refresh_settings_status(bluepaws::cloud::status());
@@ -1074,7 +1116,7 @@ void settings_opened(lv_event_t *)
 {
     if (settings_overlay == nullptr) {
         settings_overlay = make_panel(lv_screen_active(), 0x0B1C2A, 0);
-        lv_obj_set_size(settings_overlay, 480, 320);
+        lv_obj_set_size(settings_overlay, kWidth, kHeight);
         lv_obj_add_flag(settings_overlay, LV_OBJ_FLAG_FLOATING);
         auto *title = make_label(settings_overlay, "Home Hub settings", 0xFFFFFF,
                                  &lv_font_montserrat_18);
@@ -1092,8 +1134,8 @@ void settings_opened(lv_event_t *)
                 reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
         }
         settings_body = lv_obj_create(settings_overlay);
-        lv_obj_set_pos(settings_body, 6, 83);
-        lv_obj_set_size(settings_body, 468, 231);
+        lv_obj_set_pos(settings_body, kWio ? 3 : 6, kWio ? 81 : 83);
+        lv_obj_set_size(settings_body, kWio ? 312 : 468, kWio ? 154 : 231);
         lv_obj_set_style_bg_color(settings_body, lv_color_hex(0x122638), 0);
         lv_obj_set_style_border_color(settings_body, lv_color_hex(0x28516E), 0);
         lv_obj_set_style_pad_all(settings_body, 0, 0);
@@ -1114,12 +1156,12 @@ void create_ui(const hub_board_sd_info_t &sd)
 
     header = make_panel(screen, 0x122638, 0);
     lv_obj_set_pos(header, 0, 0);
-    lv_obj_set_size(header, 480, kHeaderHeight);
+    lv_obj_set_size(header, kWidth, kHeaderHeight);
     lv_obj_t *title = make_label(header, "Home Hub", 0xFFFFFF, &lv_font_montserrat_18);
-    lv_obj_set_pos(title, 8, 8);
+    lv_obj_set_pos(title, kWio ? 4 : 8, kWio ? 3 : 8);
     network_label = make_label(header, "Starting local services", 0x7DDDE8,
                                &lv_font_montserrat_14);
-    lv_obj_set_pos(network_label, 8, 34);
+    lv_obj_set_pos(network_label, kWio ? 4 : 8, kWio ? 29 : 34);
     lv_obj_set_width(network_label, 414);
     lv_label_set_long_mode(network_label, LV_LABEL_LONG_DOT);
 
@@ -1127,8 +1169,8 @@ void create_ui(const hub_board_sd_info_t &sd)
     lv_dropdown_set_options(mode_dropdown, "Home\nPortable\nOff-Grid");
     lv_dropdown_set_selected(mode_dropdown,
         static_cast<uint32_t>(settings.communications_mode));
-    lv_obj_set_pos(mode_dropdown, 150, 3);
-    lv_obj_set_size(mode_dropdown, 112, 30);
+    lv_obj_set_pos(mode_dropdown, kWio ? 111 : 150, kWio ? 1 : 3);
+    lv_obj_set_size(mode_dropdown, kWio ? 94 : 112, 30);
     lv_obj_set_style_bg_color(mode_dropdown, lv_color_hex(0x17475B), 0);
     lv_obj_set_style_text_color(mode_dropdown, lv_color_hex(0xFFFFFF), 0);
     lv_obj_set_style_text_font(mode_dropdown, &lv_font_montserrat_14, 0);
@@ -1136,22 +1178,22 @@ void create_ui(const hub_board_sd_info_t &sd)
     lv_obj_add_event_cb(mode_dropdown, mode_changed, LV_EVENT_VALUE_CHANGED, nullptr);
     wifi_status_label = make_label(header, LV_SYMBOL_WIFI, 0x82929E,
                                    &lv_font_montserrat_18);
-    lv_obj_set_pos(wifi_status_label, 280, 12);
+    lv_obj_set_pos(wifi_status_label, kWio ? 213 : 280, kWio ? 2 : 12);
     bluetooth_status_label = make_label(header, LV_SYMBOL_BLUETOOTH "x",
                                         0xED6C61, &lv_font_montserrat_18);
-    lv_obj_set_pos(bluetooth_status_label, 315, 12);
+    lv_obj_set_pos(bluetooth_status_label, kWio ? 243 : 315, kWio ? 2 : 12);
     clock_label = make_label(header, "--:--", 0xFFFFFF, &lv_font_montserrat_14);
-    lv_obj_set_pos(clock_label, 357, 15);
+    lv_obj_set_pos(clock_label, kWio ? 136 : 357, kWio ? 33 : 15);
 #ifdef BLUEPAWS_WIO
-    lv_obj_set_width(network_label, 314);
-    battery_label = make_label(header, "", 0xA0B5C3, &lv_font_montserrat_18);
-    lv_obj_set_pos(battery_label, 331, 29);
+    lv_obj_set_size(network_label, 102, 19);
+    battery_label = make_label(header, "", 0xFFFFFF, &lv_font_montserrat_14);
+    lv_obj_set_pos(battery_label, 210, 28);
 #endif
-    make_control(header, LV_SYMBOL_SETTINGS, 431, 5, 43, 40, settings_opened);
+    make_control(header, LV_SYMBOL_SETTINGS, kWio ? 278 : 431, kWio ? 6 : 5, kWio ? 36 : 43, 40, settings_opened);
 
     map_view = lv_obj_create(screen);
     lv_obj_set_pos(map_view, 0, kHeaderHeight);
-    lv_obj_set_size(map_view, 480, kMapHeight);
+    lv_obj_set_size(map_view, kWidth, kMapHeight);
     lv_obj_set_style_bg_color(map_view, lv_color_hex(0xDDE6D8), 0);
     lv_obj_set_style_bg_opa(map_view, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(map_view, 0, 0);
@@ -1169,6 +1211,7 @@ void create_ui(const hub_board_sd_info_t &sd)
     for (std::size_t i = 0; i < markers.size(); ++i) {
         markers[i] = lv_obj_create(map_view);
         lv_obj_set_size(markers[i], 28, 28);
+        if (kWio) lv_obj_set_style_pad_all(markers[i], 0, 0);
         lv_obj_set_style_radius(markers[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_color(markers[i], lv_color_hex(kMarkerColours[i]), 0);
         lv_obj_set_style_bg_opa(markers[i], LV_OPA_COVER, 0);
@@ -1182,14 +1225,14 @@ void create_ui(const hub_board_sd_info_t &sd)
     }
 
     hamburger = make_control(map_view, LV_SYMBOL_LIST, 8, 8, 46, 42, drawer_toggle);
-    make_control(map_view, "+", 426, 158, 44, 42, zoom_in);
-    make_control(map_view, "-", 426, 208, 44, 42, zoom_out);
-    make_control(map_view, LV_SYMBOL_HOME, 374, 208, 44, 42, home_clicked);
+    make_control(map_view, "+", kWio ? 276 : 426, kWio ? 96 : 158, kWio ? 36 : 44, kWio ? 36 : 42, zoom_in);
+    make_control(map_view, "-", kWio ? 276 : 426, kWio ? 140 : 208, kWio ? 36 : 44, kWio ? 36 : 42, zoom_out);
+    make_control(map_view, LV_SYMBOL_HOME, kWio ? 232 : 374, kWio ? 140 : 208, kWio ? 36 : 44, kWio ? 36 : 42, home_clicked);
     zoom_label = make_label(map_view, "z15", 0xFFFFFF, &lv_font_montserrat_14);
     lv_obj_set_style_bg_color(zoom_label, lv_color_hex(0x102638), 0);
     lv_obj_set_style_bg_opa(zoom_label, LV_OPA_80, 0);
     lv_obj_set_style_pad_all(zoom_label, 4, 0);
-    lv_obj_set_pos(zoom_label, 429, 130);
+    lv_obj_set_pos(zoom_label, kWio ? 278 : 429, kWio ? 71 : 130);
 
     drawer = make_panel(map_view, 0x0B1C2A, 0);
     lv_obj_set_pos(drawer, 0, 0);
@@ -1199,16 +1242,16 @@ void create_ui(const hub_board_sd_info_t &sd)
     make_control(drawer, LV_SYMBOL_LIST, 8, 8, 42, 38, drawer_toggle);
     safety_label = make_label(drawer, "Checking collars", 0x69F7D8,
                               &lv_font_montserrat_14);
-    lv_obj_set_pos(safety_label, 56, 12);
-    lv_obj_set_width(safety_label, 126);
+    lv_obj_set_pos(safety_label, kWio ? 54 : 56, kWio ? 6 : 12);
+    lv_obj_set_width(safety_label, kWio ? 93 : 126);
     lv_label_set_long_mode(safety_label, LV_LABEL_LONG_WRAP);
     summary_label = make_label(drawer, "Loading map", 0x8BD9E8,
                                &lv_font_montserrat_14);
-    lv_obj_set_pos(summary_label, 10, 51);
+    lv_obj_set_pos(summary_label, kWio ? 9 : 10, kWio ? 48 : 51);
 
     drawer_list = lv_obj_create(drawer);
-    lv_obj_set_pos(drawer_list, 7, 78);
-    lv_obj_set_size(drawer_list, 174, 184);
+    lv_obj_set_pos(drawer_list, kWio ? 4 : 7, kWio ? 88 : 78);
+    lv_obj_set_size(drawer_list, kWio ? 144 : 174, kWio ? 94 : 184);
     lv_obj_set_style_bg_opa(drawer_list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(drawer_list, 0, 0);
     lv_obj_set_style_pad_all(drawer_list, 0, 0);
@@ -1216,33 +1259,39 @@ void create_ui(const hub_board_sd_info_t &sd)
     lv_obj_set_scrollbar_mode(drawer_list, LV_SCROLLBAR_MODE_ACTIVE);
     for (std::size_t i = 0; i < drawer_rows.size(); ++i) {
         drawer_rows[i] = make_panel(drawer_list, 0x102A40, 8);
-        lv_obj_set_pos(drawer_rows[i], 1, static_cast<int>(i) * 60);
-        lv_obj_set_size(drawer_rows[i], 168, 54);
+        lv_obj_set_pos(drawer_rows[i], 1, static_cast<int>(i) * (kWio ? 72 : 60));
+        lv_obj_set_size(drawer_rows[i], kWio ? 138 : 168, kWio ? 68 : 54);
         lv_obj_set_style_border_color(drawer_rows[i], lv_color_hex(kMarkerColours[i]), 0);
         lv_obj_t *text = make_label(drawer_rows[i], "", 0xFFFFFF,
                                     &lv_font_montserrat_14);
-        lv_obj_set_pos(text, 9, 5);
+        lv_obj_set_pos(text, kWio ? 5 : 9, kWio ? 3 : 5);
         lv_obj_set_style_text_line_space(text, 4, 0);
+        if (kWio) {
+            lv_obj_set_size(text, 126, 19);
+            lv_label_set_long_mode(text, LV_LABEL_LONG_DOT);
+            auto *details = make_label(drawer_rows[i], "", 0xBBEDFF, &lv_font_montserrat_14);
+            lv_obj_set_pos(details, 5, 25);
+        }
     }
 
     mode_confirmation = make_panel(screen, 0x000000, 0);
-    lv_obj_set_size(mode_confirmation, 480, 320);
+    lv_obj_set_size(mode_confirmation, kWidth, kHeight);
     lv_obj_set_style_bg_opa(mode_confirmation, LV_OPA_70, 0);
     lv_obj_add_flag(mode_confirmation, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_flag(mode_confirmation, LV_OBJ_FLAG_FLOATING);
     lv_obj_t *dialog = make_panel(mode_confirmation, 0x122638, 12);
-    lv_obj_set_pos(dialog, 35, 54);
-    lv_obj_set_size(dialog, 410, 210);
+    lv_obj_set_pos(dialog, kWio ? 5 : 35, kWio ? 10 : 54);
+    lv_obj_set_size(dialog, kWio ? 308 : 410, kWio ? 218 : 210);
     mode_confirmation_title = make_label(dialog, "Switch hub mode?", 0xFFFFFF,
                                           &lv_font_montserrat_18);
     lv_obj_set_pos(mode_confirmation_title, 14, 14);
     mode_confirmation_body = make_label(dialog, "", 0xB8CAD4,
                                          &lv_font_montserrat_14);
-    lv_obj_set_pos(mode_confirmation_body, 14, 52);
-    lv_obj_set_width(mode_confirmation_body, 382);
+    lv_obj_set_pos(mode_confirmation_body, kWio ? 12 : 14, kWio ? 44 : 52);
+    lv_obj_set_width(mode_confirmation_body, kWio ? 282 : 382);
     lv_label_set_long_mode(mode_confirmation_body, LV_LABEL_LONG_WRAP);
-    make_control(dialog, "Cancel", 118, 158, 126, 42, mode_cancelled);
-    make_control(dialog, "OK", 258, 158, 126, 42, mode_accepted);
+    make_control(dialog, "Cancel", kWio ? 16 : 118, 158, 126, 42, mode_cancelled);
+    make_control(dialog, "OK", kWio ? 162 : 258, 158, 126, 42, mode_accepted);
     lv_obj_add_flag(mode_confirmation, LV_OBJ_FLAG_HIDDEN);
 
     set_drawer(true);

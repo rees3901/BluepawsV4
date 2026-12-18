@@ -110,14 +110,14 @@ bool panel() {
     return send(0x36,&orientation,1) && send(0x20) && send(0x29,&zero,1);
 }
 
-// Keep the shared 480x320 UI in PSRAM. Sample to the 320x240 glass in strips.
+// Transfer native LVGL pixels in strips. Subsampling loses narrow glyph strokes.
 void flush(lv_display_t *display,const lv_area_t *,uint8_t *buf) {
     static DMA_ATTR uint16_t strip[12][320];
     auto *src=reinterpret_cast<uint16_t *>(buf);
     for(int y=0;y<240;y+=12) {
         for(int j=0;j<12;++j)
             for(int x=0;x<320;++x)
-                strip[j][x]=__builtin_bswap16(src[((y+j)*4/3)*480+x*3/2]);
+                strip[j][x]=__builtin_bswap16(src[(y+j)*320+x]);
         const uint8_t cols[]={0,0,1,63}, rows[]={0,uint8_t(y),0,uint8_t(y+11)};
         if(!send(0x2a,cols,4)||!send(0x2b,rows,4)||!send(0x2c)||
            !send(0x2c,strip,sizeof(strip),true)) {
@@ -139,8 +139,8 @@ void read_touch(lv_indev_t *,lv_indev_data_t *out) {
         fingers=data[0]&15;
         const auto coord=[&](int i){return data[i]+256*data[i+1];};
         if(fingers) {
-            point.x=(319-std::min(319,coord(4)))*3/2;
-            point.y=std::min(239,coord(2))*4/3;
+            point.x=319-std::min(319,coord(4));
+            point.y=std::min(239,coord(2));
         }
         if(fingers==2) {
             int d=std::hypot(coord(2)-coord(10),coord(4)-coord(12));
@@ -289,14 +289,14 @@ Sample bluepaws::testbed::telemetrySample(uint32_t) {
 
 lv_display_t *hub_board_display_start() {
     if(!power()||!panel()) return nullptr;
-    auto *frame=heap_caps_malloc(480*320*2,MALLOC_CAP_SPIRAM);
+    auto *frame=heap_caps_malloc(320*240*2,MALLOC_CAP_SPIRAM);
     lvgl_port_cfg_t cfg=ESP_LVGL_PORT_INIT_CONFIG();
     cfg.task_stack=12288;
     if(!frame||lvgl_port_init(&cfg)!=ESP_OK||!lvgl_port_lock(0)) return nullptr;
-    auto *display=lv_display_create(480,320);
+    auto *display=lv_display_create(320,240);
     if(display) {
         lv_display_set_color_format(display,LV_COLOR_FORMAT_RGB565);
-        lv_display_set_buffers(display,frame,nullptr,480*320*2,LV_DISPLAY_RENDER_MODE_FULL);
+        lv_display_set_buffers(display,frame,nullptr,320*240*2,LV_DISPLAY_RENDER_MODE_FULL);
         lv_display_set_flush_cb(display,flush);
         if(touch) {
             auto *input=lv_indev_create();
@@ -347,7 +347,7 @@ bool wio_update(bluepaws::CatStore &store, bluepaws::map::Viewport &view) {
 
 const char *wio_status() {
     static char status[48];
-    snprintf(status,sizeof(status),"GPS %s | RF %s",
+    snprintf(status,sizeof(status),"GPS %s\nRF %s",
         bluepaws::testbed::telemetrySample(0).has_position?"fix":"waiting",radio_status());
     return status;
 }
