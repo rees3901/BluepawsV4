@@ -826,6 +826,8 @@ bool post_hub_presence() {
     }
     if (telemetry.has_battery) {
         cJSON_AddNumberToObject(json, "battery_percent", telemetry.battery_percent);
+        if (telemetry.battery_mv)
+            cJSON_AddNumberToObject(json, "battery_mv", telemetry.battery_mv);
     } else {
         cJSON_AddNullToObject(json, "battery_percent");
     }

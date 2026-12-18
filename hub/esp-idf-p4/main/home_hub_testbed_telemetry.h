@@ -16,6 +16,7 @@ struct TelemetrySample {
     bool has_battery = false;
     uint8_t battery_percent = 0;
     bool battery_simulated = false;
+    uint16_t battery_mv = 0;
 };
 
 TelemetrySample telemetrySample(uint32_t uptime_seconds);

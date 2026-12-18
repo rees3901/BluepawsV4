@@ -1,5 +1,9 @@
 # Home Hub
 
+The canonical hardware for new Home Hub work is the [Seeed Studio Wio
+Tracker L2 Pro](esp-idf-wio/README.md). The GUITION S3 and P4 remain
+separate builds. The Wio target shares their application and services.
+
 This directory contains every Home Hub implementation and its shared supporting
 material:
 

@@ -1,5 +1,5 @@
 /*
-  BLUEPAWS V4 - TLV TELEMETRY PROTOCOL v1.2
+  BLUEPAWS V4 - Legacy TLV v1.2. New firmware uses data_payload_v3.h.
   Shared collar/home-hub binary packet contract
   Canonical source: docs/protocol/TLV_PROTOCOL_V1_2.md
 

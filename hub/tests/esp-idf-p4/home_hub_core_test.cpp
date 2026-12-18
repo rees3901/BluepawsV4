@@ -4,6 +4,8 @@
 #include "bluepaws/hub_mode_policy.h"
 #include "bluepaws/map_engine.h"
 #include "bluepaws/qr_payload.h"
+#include "../../esp-idf-wio/main/packet.h"
+
 
 #include <cassert>
 #include <cmath>
@@ -291,7 +293,95 @@ void qrPayloadsAreStrictAndEscaped() {
 
 }  // namespace
 
+static void test_wio_packets() {
+    using namespace bluepaws;
+    using namespace bluepaws::v3;
+    constexpr Key key{1,2,3,4};
+    constexpr uint16_t hub = packet::hub_id("0020");
+    static_assert(hub == 0x20);
+    // Independent Python struct.pack + hmac.digest fixture.
+    constexpr Frame reference{
+        0x03, 0xa7, 0x04, 0x20, 0x00, 0xff, 0xff, 0x00,
+        0x52, 0x67, 0x7c, 0x6a, 0x00, 0x00, 0x11, 0x01,
+        0xff, 0xff, 0xf5, 0x32, 0xf0, 0x1e, 0xca, 0x48,
+        0xaa, 0xfe, 0x0c, 0x00, 0x09, 0x00, 0x08, 0xd6,
+        0xff, 0x24, 0x4d, 0x74, 0x0e, 0x00, 0x04, 0x02,
+        0x01, 0x03, 0x40, 0xe2, 0x01, 0x00, 0xff, 0xff,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xfd, 0x35, 0x36, 0x99, 0xe3, 0x60, 0x07, 0x45,
+    };
+    auto verify = [&](uint16_t id, const uint8_t *bytes, size_t n) {
+        uint8_t tag[8];
+        bp_hmac_sha256_truncated8(key, sizeof(key), bytes, n, tag);
+        return id == 0x04a7 && n == 56 && !memcmp(tag, bytes+n, sizeof(tag));
+    };
+    Payload m{};
+    assert(decode(reference, 64, verify, m));
+    assert(m.altitude == -42 && m.uptime == 123456 && m.boot == 65535);
+    assert(m.accuracy == 12 && m.age == 9 && m.firmware == 0x102 && m.ttff == 36);
+    Frame buf{};
+    assert(encode(m, key, buf) && !memcmp(buf, reference, 64));
+    CatTelemetry t{};
+    auto receive = [&](size_t n = 64) {
+        return packet::decode_report(buf, n, hub, verify, t);
+    };
+    assert(receive() && t.position_valid && t.observed_at == 1786537810);
+    assert(t.latitude_e7 == 519058165 && t.longitude_e7 == -22394678);
+    assert(t.battery_mv == 3700 && t.battery_percent == 0 && (t.valid_fields & Soc));
+    assert(!receive(40) && !receive(63) && !receive(65));
+    for (auto &byte : buf) {
+        byte ^= 1;
+        assert(!receive());
+        byte ^= 1;
+    }
+    auto resign = [&]() {
+        bp_hmac_sha256_truncated8(key, sizeof(key), buf, 56, buf+56);
+    };
+    for (auto i : {0, 7, 51, 55}) {
+        buf[i] = 255;
+        resign();
+        assert(!receive());
+        buf[i] = reference[i];
+    }
+    CatStore cats;
+    assert(cats.apply(t) == ApplyResult::Added);
+    assert(cats.apply(t) == ApplyResult::IgnoredStale);
+    m.type = Type::Wake;
+    m.valid = 0;
+    m.sequence = 0;
+    assert(encode(m, key, buf) && receive());
+    assert(!t.position_valid && !t.observed_at && !t.valid_fields && !t.battery_mv);
+    assert(cats.apply(t) == ApplyResult::Updated);
+    assert(cats.at(0)->last_position_observed_at == 1786537810);
+    m.sequence = 65535;
+    assert(encode(m, key, buf) && receive() && cats.apply(t) == ApplyResult::IgnoredStale);
+    buf[35] = 1;
+    resign();
+    assert(!receive());
+    m.type = Type::Requested;
+    m.sequence = 1;
+    assert(encode(m, key, buf) && receive());
+    for (uint16_t dest : std::array<uint16_t,3>{0,0x10,0xffff}) {
+        m.destination = dest;
+        assert(encode(m, key, buf) && !receive());
+    }
+    m.destination = hub;
+    m.type = Type::Ack;
+    assert(!encode(m, key, buf));
+    m.valid = Reference;
+    Payload ack{};
+    assert(encode(m, key, buf) && decode(buf, 64, verify, ack));
+    assert(ack.has(Reference) && !ack.reference && !receive());
+    m.type = Type::Command;
+    m.action = 1;
+    assert(encode(m, key, buf) && !receive());
+    m.soc = 101;
+    m.valid = Soc;
+    assert(!encode(m, key, buf));
+}
+
 int main() {
+    test_wio_packets();
     assert(std::strcmp(bluepaws::hub::communicationsModeName(
                            bluepaws::hub::CommunicationsMode::Home), "Home") == 0);
     assert(std::strcmp(bluepaws::hub::communicationsModeName(

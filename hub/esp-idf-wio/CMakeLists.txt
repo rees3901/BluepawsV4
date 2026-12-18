@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+set(IDF_TARGET esp32s3)
+set(SDKCONFIG_DEFAULTS "../esp-idf-s3/sdkconfig.defaults;sdkconfig.defaults")
+set(EXTRA_COMPONENT_DIRS "../esp-idf-p4/components/bluepaws_core")
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+project(bluepaws_wio_l2_pro)
+spiffs_create_partition_image(storage ../platformio/data FLASH_IN_PROJECT)
