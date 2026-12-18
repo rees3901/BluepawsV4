@@ -88,7 +88,7 @@ void refresh_battery() {
                            pct <= 85 ? LV_SYMBOL_BATTERY_3 : LV_SYMBOL_BATTERY_FULL;
         lv_label_set_text_fmt(battery_label, "%s %u%%", icon, pct);
         if (battery_detail)
-            lv_label_set_text_fmt(battery_detail, "Battery: %u mV  |  Estimated %u%%",
+            lv_label_set_text_fmt(battery_detail, "Battery: %u mV  (~%u%%)",
                                   unsigned(reading.battery_mv), pct);
     } else {
         lv_label_set_text(battery_label, LV_SYMBOL_BATTERY_EMPTY " --");
@@ -133,6 +133,8 @@ lv_obj_t *settings_status = nullptr;
 lv_obj_t *scan_dropdown = nullptr;
 lv_obj_t *editor_overlay = nullptr;
 lv_obj_t *editor_input = nullptr;
+lv_obj_t *editor_keyboard = nullptr;
+std::array<lv_obj_t *, 2> scan_actions{};
 lv_obj_t *editor_visibility = nullptr;
 lv_obj_t *editor_title = nullptr;
 lv_obj_t *editor_error = nullptr;
@@ -738,8 +740,10 @@ void settings_tab_clicked(lv_event_t *event)
 void editor_closed(lv_event_t *)
 {
     pending_scan_ssid[0] = '\0';
-    if (editor_overlay != nullptr)
+    if (editor_overlay != nullptr) {
         lv_obj_add_flag(editor_overlay, LV_OBJ_FLAG_HIDDEN);
+        lv_textarea_set_text(editor_input, "");
+    }
 }
 
 void editor_visibility_clicked(lv_event_t *)
@@ -794,6 +798,8 @@ void open_editor(uint8_t field)
     const bluepaws::hub::WifiNetwork &network = primary
         ? settings.primary : settings.secondary;
     const char *value = password ? network.password : network.ssid;
+    if (password && pending_scan_ssid[0] && std::strcmp(network.ssid, pending_scan_ssid))
+        value = "";
     if (editor_overlay == nullptr) {
         editor_overlay = make_panel(lv_screen_active(), 0x0B1C2A, 0);
         lv_obj_set_size(editor_overlay, kWidth, kHeight);
@@ -805,31 +811,50 @@ void open_editor(uint8_t field)
         make_control(editor_overlay, "Save", 374, 4, 96, 38, editor_saved);
         editor_input = lv_textarea_create(editor_overlay);
         lv_obj_set_pos(editor_input, kWio ? 6 : 10, kWio ? 45 : 50);
-        lv_obj_set_size(editor_input, kWio ? 272 : 410, kWio ? 39 : 43);
+        lv_obj_set_size(editor_input, kWio ? 261 : 410, kWio ? 39 : 43);
         lv_textarea_set_one_line(editor_input, true);
         lv_textarea_set_max_length(editor_input, 64);
         editor_visibility = make_control(editor_overlay,
-            LV_SYMBOL_EYE_CLOSE, 427, kWio ? 45 : 51, 43, 41, editor_visibility_clicked);
+            LV_SYMBOL_EYE_CLOSE, kWio ? 408 : 427, kWio ? 45 : 51, kWio ? 62 : 43, kWio ? 36 : 41, editor_visibility_clicked);
         editor_error = make_label(editor_overlay, "", 0xF1C45A,
                                    &lv_font_montserrat_14);
-        lv_obj_set_pos(editor_error, kWio ? 6 : 10, kWio ? 85 : 96);
-        lv_obj_t *keyboard = lv_keyboard_create(editor_overlay);
-        lv_obj_set_pos(keyboard, kWio ? 2 : 7, kWio ? 106 : 122);
-        lv_obj_set_size(keyboard, kWio ? 314 : 466, kWio ? 130 : 191);
+        lv_obj_set_pos(editor_error, kWio ? 6 : 10, kWio ? 82 : 96);
+        editor_keyboard = lv_keyboard_create(editor_overlay);
+        auto *keyboard = editor_keyboard;
+        // LVGL keyboards start bottom-centred. Our editor uses top-left coordinates.
+        lv_obj_set_align(keyboard, LV_ALIGN_TOP_LEFT);
+        lv_obj_set_pos(keyboard, kWio ? 1 : 7, kWio ? 103 : 122);
+        lv_obj_set_size(keyboard, kWio ? 316 : 466, kWio ? 134 : 191);
         if (kWio) {
             lv_obj_set_style_text_font(editor_title, &lv_font_montserrat_14, 0);
-            lv_obj_set_style_pad_all(editor_input, 5, 0);
+            lv_obj_set_style_pad_all(editor_input, 6, 0);
+            lv_obj_set_style_text_font(editor_input, &lv_font_montserrat_18, 0);
+            lv_obj_set_style_text_color(editor_input, lv_color_hex(0x091C29), 0);
+            lv_obj_set_style_bg_color(editor_input, lv_color_hex(0xFFFFFF), 0);
+            lv_obj_set_style_text_font(keyboard, &lv_font_montserrat_14, LV_PART_ITEMS);
+            lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x102638), 0);
+            lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x224762), LV_PART_ITEMS);
+            lv_obj_set_style_text_color(keyboard, lv_color_hex(0xFFFFFF), LV_PART_ITEMS);
+            lv_obj_set_style_bg_color(keyboard, lv_color_hex(0x087E97), static_cast<lv_style_selector_t>(LV_PART_ITEMS) | LV_STATE_PRESSED);
             lv_obj_set_style_pad_all(keyboard, 1, 0);
             lv_obj_set_style_pad_gap(keyboard, 2, 0);
         }
-        lv_keyboard_set_textarea(keyboard, editor_input);
+        // Both Enter and the check mark dispatch READY to the textarea.
+        lv_obj_add_event_cb(editor_input, editor_saved, LV_EVENT_READY, nullptr);
+        lv_obj_add_event_cb(editor_input, editor_closed, LV_EVENT_CANCEL, nullptr);
+        lv_obj_add_event_cb(editor_input, [](lv_event_t *) {
+            lv_label_set_text(editor_error, "");
+        }, LV_EVENT_VALUE_CHANGED, nullptr);
     }
     lv_label_set_text(editor_title, primary
-        ? (password ? "Home Wi-Fi password" : "Home Wi-Fi name")
+        ? (password ? (kWio ? "Home password" : "Home Wi-Fi password") : "Home Wi-Fi name")
         : (password ? (kWio ? "Portable password" : "Portable Wi-Fi password") : "Portable Wi-Fi name"));
-    lv_textarea_set_text(editor_input, value);
     lv_textarea_set_max_length(editor_input, password ? 64 : 32);
     lv_textarea_set_password_mode(editor_input, password);
+    lv_textarea_set_text(editor_input, value);
+    lv_textarea_set_cursor_pos(editor_input, LV_TEXTAREA_CURSOR_LAST);
+    lv_keyboard_set_mode(editor_keyboard, LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_keyboard_set_textarea(editor_keyboard, editor_input);
     if (password) lv_obj_remove_flag(editor_visibility, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(editor_visibility, LV_OBJ_FLAG_HIDDEN);
     lv_label_set_text(lv_obj_get_child(editor_visibility, 0), LV_SYMBOL_EYE_CLOSE);
@@ -922,6 +947,7 @@ void show_settings_tab(uint8_t tab)
     settings_tab = tab;
     settings_status = nullptr;
     scan_dropdown = nullptr;
+    scan_actions.fill(nullptr);
     brightness_value = nullptr;
     info_label = nullptr;
 #ifdef BLUEPAWS_WIO
@@ -929,6 +955,7 @@ void show_settings_tab(uint8_t tab)
 #endif
     settings_cat_labels.fill(nullptr);
     lv_obj_clean(settings_body);
+    lv_obj_scroll_to_y(settings_body, 0, LV_ANIM_OFF);
     for (std::size_t i = 0; i < settings_tabs.size(); ++i) {
         if (settings_tabs[i] != nullptr)
             lv_obj_set_style_bg_color(settings_tabs[i],
@@ -936,58 +963,67 @@ void show_settings_tab(uint8_t tab)
     }
     if (tab == 0) {
         scan_generation = 0;
+        scan_snapshot = {};
         settings_status = make_label(settings_body, "Checking Wi-Fi...",
                                       0x9CDBE8, &lv_font_montserrat_14);
-        lv_obj_set_pos(settings_status, 7, 5);
+        lv_obj_set_pos(settings_status, 7, kWio ? 1 : 5);
         lv_obj_set_width(settings_status, kWio ? 290 : 440);
         if (kWio) {
             lv_obj_set_height(settings_status, 19);
             lv_label_set_long_mode(settings_status, LV_LABEL_LONG_DOT);
         }
-        make_control(settings_body, "Scan", 7, 36, 88, 40, wifi_scan_clicked);
+        make_control(settings_body, "Scan", 7, kWio ? 21 : 36, 88, kWio ? 30 : 40, wifi_scan_clicked);
         scan_dropdown = lv_dropdown_create(settings_body);
         lv_dropdown_set_options(scan_dropdown, "No scan results");
-        lv_obj_set_pos(scan_dropdown, kWio ? 70 : 105, 36);
-        lv_obj_set_size(scan_dropdown, kWio ? 226 : 341, 40);
-        make_control(settings_body, "Use for home", 7, 84, 214, 40,
+        lv_obj_set_pos(scan_dropdown, kWio ? 70 : 105, kWio ? 21 : 36);
+        lv_obj_set_size(scan_dropdown, kWio ? 231 : 341, kWio ? 30 : 40);
+        if (kWio) lv_obj_set_style_pad_all(scan_dropdown, 4, 0);
+        scan_actions[0] = make_control(settings_body, kWio ? "Set home" : "Use for home",
+                     7, kWio ? 54 : 84, 214, kWio ? 30 : 40,
                      wifi_use_clicked);
-        lv_obj_t *portable = make_control(settings_body, "Use for portable",
-                                           231, 84, 215, 40, wifi_use_clicked);
+        lv_obj_t *portable = make_control(settings_body, kWio ? "Set portable" : "Use for portable",
+                                           231, kWio ? 54 : 84, 215, kWio ? 30 : 40, wifi_use_clicked);
+        scan_actions[1] = portable;
         lv_obj_remove_event_cb(portable, wifi_use_clicked);
         lv_obj_add_event_cb(portable, wifi_use_clicked, LV_EVENT_CLICKED,
                              reinterpret_cast<void *>(1));
         const char *titles[] = {
             "Home Wi-Fi name", "Home password", "Portable Wi-Fi name",
             "Portable password"};
+        const char *compact[] = {"Home name", "Home password", "Portable name", "Portable password"};
         for (uint8_t i = 0; i < 4; ++i) {
-            lv_obj_t *button = make_control(settings_body, titles[i], 7,
-                133 + i * 49, 439, 43, wifi_field_clicked);
+            auto *button = kWio
+                ? make_control(settings_body, compact[i], i < 2 ? 7 : 231,
+                               87 + (i % 2) * 33, 215, 30, wifi_field_clicked)
+                : make_control(settings_body, titles[i], 7, 133 + i * 49, 439, 43, wifi_field_clicked);
             lv_obj_remove_event_cb(button, wifi_field_clicked);
             lv_obj_add_event_cb(button, wifi_field_clicked, LV_EVENT_CLICKED,
                 reinterpret_cast<void *>(static_cast<uintptr_t>(i)));
         }
         refresh_settings_status(bluepaws::cloud::status());
     } else if (tab == 1) {
-        auto *title = make_label(settings_body, "Hub controls", 0xFFFFFF,
-                                 &lv_font_montserrat_18);
-        lv_obj_set_pos(title, 8, 6);
+        if (!kWio) {
+            auto *title = make_label(settings_body, "Hub controls", 0xFFFFFF,
+                                     &lv_font_montserrat_18);
+            lv_obj_set_pos(title, 8, 6);
+        }
         auto *mode = make_label(settings_body,
-            "Choose Home, Portable or Off-Grid from the top bar.",
+            kWio ? "Change mode on the map." : "Choose Home, Portable or Off-Grid from the top bar.",
             0xA9D6E1, &lv_font_montserrat_14);
-        lv_obj_set_pos(mode, 8, 36);
+        lv_obj_set_pos(mode, 8, kWio ? 5 : 36);
         if (kWio) lv_obj_set_width(mode, 290);
         lv_obj_t *button = make_control(settings_body,
             settings.bluetooth_enabled ? "Bluetooth: On" : "Bluetooth: Off",
-            8, 74, 439, 44, bluetooth_clicked);
+            8, kWio ? 30 : 74, 439, 44, bluetooth_clicked);
         (void)button;
         auto *profile = make_label(settings_body, "Reporting profile",
                                     0xFFFFFF, &lv_font_montserrat_14);
-        lv_obj_set_pos(profile, 8, 132);
+        lv_obj_set_pos(profile, 8, kWio ? 81 : 132);
         auto *dropdown = lv_dropdown_create(settings_body);
         lv_dropdown_set_options(dropdown, "Power save\nNormal\nActive");
         lv_dropdown_set_selected(dropdown,
             static_cast<uint32_t>(settings.reporting_profile));
-        lv_obj_set_pos(dropdown, 8, 157);
+        lv_obj_set_pos(dropdown, 8, kWio ? 103 : 157);
         lv_obj_set_size(dropdown, kWio ? 291 : 439, 42);
         lv_obj_add_event_cb(dropdown, reporting_changed,
                             LV_EVENT_VALUE_CHANGED, nullptr);
@@ -996,8 +1032,8 @@ void show_settings_tab(uint8_t tab)
                                  &lv_font_montserrat_18);
         lv_obj_set_pos(title, 8, 10);
         auto *slider = lv_slider_create(settings_body);
-        lv_obj_set_pos(slider, 22, 69);
-        lv_obj_set_size(slider, kWio ? 213 : 342, 24);
+        lv_obj_set_pos(slider, 22, kWio ? 58 : 69);
+        lv_obj_set_size(slider, kWio ? 200 : 342, 24);
         lv_slider_set_range(slider, 10, 100);
         lv_slider_set_value(slider, settings.brightness_percent, LV_ANIM_OFF);
         lv_obj_add_event_cb(slider, brightness_changed,
@@ -1006,17 +1042,17 @@ void show_settings_tab(uint8_t tab)
                             LV_EVENT_RELEASED, nullptr);
         brightness_value = make_label(settings_body, "", 0x9CDBE8,
                                       &lv_font_montserrat_18);
-        lv_obj_set_pos(brightness_value, kWio ? 245 : 386, 64);
+        lv_obj_set_pos(brightness_value, kWio ? 242 : 386, kWio ? 58 : 64);
         lv_label_set_text_fmt(brightness_value, "%u%%",
                               settings.brightness_percent);
         auto *note = make_label(settings_body,
 #ifdef BLUEPAWS_WIO
-            "Battery percentage is estimated from voltage. Charging can raise the estimate.",
+            "Release the slider to save brightness.",
 #else
             "Brightness is saved on release. Battery level is unavailable on this board.",
 #endif
             0x9CDBE8, &lv_font_montserrat_14);
-        lv_obj_set_pos(note, 8, 125);
+        lv_obj_set_pos(note, 8, kWio ? 108 : 125);
         lv_obj_set_width(note, kWio ? 290 : 438);
         lv_label_set_long_mode(note, LV_LABEL_LONG_WRAP);
     } else if (tab == 3) {
@@ -1024,10 +1060,10 @@ void show_settings_tab(uint8_t tab)
             settings_cat_labels[i] = make_label(settings_body, "",
                 0xFFFFFF, &lv_font_montserrat_14);
             lv_obj_set_pos(settings_cat_labels[i], 10,
-                7 + static_cast<int>(i) * 35);
+                7 + static_cast<int>(i) * (kWio ? 49 : 35));
             lv_obj_set_width(settings_cat_labels[i], kWio ? 288 : 430);
             if (kWio) {
-                lv_obj_set_height(settings_cat_labels[i], 19);
+                lv_obj_set_height(settings_cat_labels[i], 42);
                 lv_label_set_long_mode(settings_cat_labels[i], LV_LABEL_LONG_DOT);
             }
         }
@@ -1039,8 +1075,7 @@ void show_settings_tab(uint8_t tab)
         lv_obj_set_width(info_label, kWio ? 290 : 438);
         lv_label_set_long_mode(info_label, LV_LABEL_LONG_WRAP);
 #ifdef BLUEPAWS_WIO
-        battery_detail = make_label(settings_body, "", 0xFFFFFF, &lv_font_montserrat_18);
-        lv_obj_set_pos(battery_detail, 9, 198);
+        battery_detail = make_label(settings_body, "", 0xFFFFFF, &lv_font_montserrat_14);
         lv_obj_set_width(battery_detail, 290);
         refresh_battery();
 #endif
@@ -1054,7 +1089,15 @@ void refresh_settings_status(const bluepaws::cloud::Status &cloud)
         lv_obj_has_flag(settings_overlay, LV_OBJ_FLAG_HIDDEN)) return;
     if (settings_tab == 0 && settings_status != nullptr) {
         const auto snapshot = bluepaws::cloud::wifiScanSnapshot();
-        if (snapshot.state == bluepaws::cloud::WifiScanState::Scanning) {
+        const bool available = snapshot.state == bluepaws::cloud::WifiScanState::Ready && snapshot.count;
+        for (auto *button : scan_actions) {
+            if (available) lv_obj_remove_state(button, LV_STATE_DISABLED);
+            else lv_obj_add_state(button, LV_STATE_DISABLED);
+            lv_obj_set_style_opa(button, available ? LV_OPA_COVER : LV_OPA_50, 0);
+        }
+        if (snapshot.state == bluepaws::cloud::WifiScanState::Failed) {
+            lv_label_set_text(settings_status, "Scan failed. Try again or enter a name.");
+        } else if (snapshot.state == bluepaws::cloud::WifiScanState::Scanning) {
             lv_label_set_text(settings_status, "Scanning nearby Wi-Fi...");
         } else {
             lv_label_set_text_fmt(settings_status, "%s%s%s",
@@ -1062,7 +1105,7 @@ void refresh_settings_status(const bluepaws::cloud::Status &cloud)
                 cloud.wifi_station_connected ? cloud.wifi_ssid
                     : (cloud.effective_mode == bluepaws::hub::CommunicationsMode::OffGrid
                         ? "local hotspot" : "searching"),
-                cloud.wifi_station_connected ? "  (verified)" : "");
+                !kWio && cloud.wifi_station_connected ? "  (verified)" : "");
         }
         if (scan_dropdown != nullptr && snapshot.generation != scan_generation &&
             snapshot.state == bluepaws::cloud::WifiScanState::Ready) {
@@ -1089,17 +1132,20 @@ void refresh_settings_status(const bluepaws::cloud::Status &cloud)
             if (settings_cat_labels[i] == nullptr) continue;
             const auto *cat = store.at(i);
             if (cat == nullptr) {
-                lv_label_set_text(settings_cat_labels[i], "");
+                lv_label_set_text(settings_cat_labels[i], kWio && i == 0 ? "No collar reports yet" : "");
+                if (kWio && i) lv_obj_add_flag(settings_cat_labels[i], LV_OBJ_FLAG_HIDDEN);
                 continue;
             }
+            lv_obj_remove_flag(settings_cat_labels[i], LV_OBJ_FLAG_HIDDEN);
             lv_label_set_text_fmt(settings_cat_labels[i],
-                "%u. %s   %s   %lus ago", static_cast<unsigned>(i + 1),
+                kWio ? "%u. %s\n%s   %lus ago" : "%u. %s   %s   %lus ago", static_cast<unsigned>(i + 1),
                 cat->name, collar_battery(cat->latest),
                 static_cast<unsigned long>((now_ms - cat->latest.received_at_ms) / 1000U));
         }
     }
     if (settings_tab == 4 && info_label != nullptr) {
         lv_label_set_text_fmt(info_label,
+            kWio ? "Wio L2 Pro | %s\nWi-Fi: %s\nCloud: %s (%lu updates)\nSD map: %s\nFree PSRAM: %lu KiB" :
             "ESP32-S3 Home Hub\nMode: %s\nWi-Fi: %s\nCloud: %s (%lu snapshots)\nSD map: %s\nFree PSRAM: %lu KiB",
             bluepaws::hub::communicationsModeName(cloud.effective_mode),
             cloud.wifi_station_connected ? cloud.wifi_ssid : "not connected",
@@ -1109,6 +1155,9 @@ void refresh_settings_status(const bluepaws::cloud::Status &cloud)
             tile_pack_available() ? "ready" : "unavailable",
             static_cast<unsigned long>(
                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024U));
+#ifdef BLUEPAWS_WIO
+        lv_obj_align_to(battery_detail, info_label, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 3);
+#endif
     }
 }
 
