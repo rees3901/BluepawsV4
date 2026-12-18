@@ -47,7 +47,7 @@ export interface TransportMetadata {
 }
 
 export interface ParsedTlvPacket {
-  protocolVersion: 2;
+  protocolVersion: 2 | 3;
   sourceId16: number;
   destinationId16: number;
   /**
@@ -64,10 +64,10 @@ export interface ParsedTlvPacket {
   latitude: number | null;
   longitude: number | null;
   gnssValid: boolean;
-  batteryMillivolts: number;
-  accuracyMetres: number;
-  fixAgeSeconds: number;
-  satelliteCount: number;
+  batteryMillivolts: number | null;
+  accuracyMetres: number | null;
+  fixAgeSeconds: number | null;
+  satelliteCount: number | null;
   tlvs: Record<string, unknown>;
   rawBytes: Uint8Array;
   authenticatedBytes: Uint8Array;
@@ -105,8 +105,8 @@ export function parseTlvRequest(value: unknown): ParsedTlvRequest {
   const body = objectBody(value, "body must be a JSON object");
   rejectUnknownFields(body, WRAPPER_FIELDS);
 
-  if (body.format !== undefined && body.format !== "tlv") {
-    fail("invalid_format", "format must be tlv when supplied");
+  if (body.format !== undefined && body.format !== "tlv" && body.format !== "data_payload_v3") {
+    fail("invalid_format", "expected data_payload_v3 or legacy tlv");
   }
 
   const ingestPath = body.ingest_path as WrapperIngestPath;
@@ -144,6 +144,9 @@ export function parseTlvRequest(value: unknown): ParsedTlvRequest {
   const rawBytes = decodeBase64(body.payload_b64);
 
   const packet = parseTlvPacket(rawBytes);
+  if (body.format !== undefined && body.format !== (packet.protocolVersion === 3 ? "data_payload_v3" : "tlv")) {
+    fail("invalid_format", "format disagrees with wire version");
+  }
   if (!isCollarId16(packet.sourceId16)) {
     fail("invalid_source_role", "ingestion accepts collar source IDs only");
   }
@@ -181,6 +184,7 @@ export function parseTlvPacket(rawBytes: Uint8Array): ParsedTlvPacket {
 
   const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
   const protocolVersion = view.getUint8(0);
+  if (protocolVersion === 3) return parseDataPayloadV3(rawBytes, view);
   if (protocolVersion !== PROTOCOL_VERSION) {
     fail("unsupported_protocol", `protocol version must be ${PROTOCOL_VERSION} for TLV v1.2`);
   }
@@ -338,4 +342,55 @@ function hexType(type: number) {
 
 function fail(code: string, message: string): never {
   throw new TlvDecodeError(code, message);
+}
+
+// Fixed BluePaws Data Payload v3. Keep the exact signed bytes for the Vault HMAC check.
+// The existing observation RPC uses legacy names for the normalized presentation fields.
+function parseDataPayloadV3(raw: Uint8Array, v: DataView): ParsedTlvPacket {
+  if (raw.length !== 64) fail("invalid_packet_length", "v3 requires 64 bytes");
+  const u16 = (i: number) => v.getUint16(i, true);
+  const source = u16(1), destination = u16(3), kind = raw[7];
+  if (!source || source === 65535 || source === destination) fail("invalid_source", "Invalid v3 address");
+  if (kind !== 0 && kind !== 3 && kind !== 4) fail("invalid_message_type", "Expected v3 collar telemetry");
+  const status = raw[14] & 15, powerProfile = raw[14] >> 4, flags = raw[15];
+  if (status > 3 || powerProfile > 4 || flags > 15 || raw[38] > 7 || raw[37] > 100 ||
+      raw.subarray(48, 56).some(Boolean)) fail("invalid_v3_fields", "Invalid v3 state or reserved bytes");
+  const valid = u16(16);
+  const has = (bit: number) => Boolean(valid & (1 << bit));
+  const ranges = [[8,12],[12,14],[18,26],[26,28],[28,30],[30,31],[31,33],[33,34],
+    [34,35],[35,37],[37,38],[38,39],[39,41],[41,42],[42,46],[46,48]];
+  ranges.forEach(([start,end], bit) => {
+    if (!has(bit) && raw.subarray(start,end).some(Boolean)) fail("invalid_validity", "Unused fields must be zero");
+  });
+  const gnssValid = has(2);
+  if (!gnssValid && (has(0) || has(3) || has(4) || has(6) || (flags & 4))) {
+    fail("invalid_validity", "Fix metadata requires coordinates");
+  }
+  const lat = v.getInt32(18,true), lon = v.getInt32(22,true);
+  if (Math.abs(lat) > 900000000 || Math.abs(lon) > 1800000000) fail("invalid_coordinates", "Coordinates out of range");
+  const fields: Record<string, unknown> = {
+    message_type: kind, valid_fields: valid, payload_flags: flags,
+  };
+  if (has(1)) fields.ref_message_seq_id = u16(12);
+  if (has(6)) fields.altitude_m = v.getInt16(31,true);
+  if (has(7)) fields.gnss_ttff_s = raw[33];
+  if (has(8)) fields.activity_score = raw[34];
+  if (has(10)) fields.battery_soc_pct = raw[37];
+  if (has(11)) fields.power_status = raw[38];
+  if (has(12)) fields.fw_ver = u16(39);
+  if (has(13)) fields.reset_reason = raw[41];
+  if (has(14)) fields.uptime_s = v.getUint32(42,true);
+  if (has(15)) fields.boot_count = u16(46);
+  // Translate only for existing dashboards. Raw flags stay in the signed payload and fields.
+  const displayFlags = Number(gnssValid) | ((flags & 3) << 3) | ((flags & 12) << 4)
+    | (raw[38] & 4) | ((raw[38] & 2) << 4);
+  return {
+    protocolVersion: 3, sourceId16: source, deviceGuid16: source, destinationId16: destination,
+    messageSequenceId: u16(5), timeUnix: v.getUint32(8,true), status, powerProfile,
+    flags: displayFlags, txReason: kind === 3 ? 7 : kind === 4 ? 3 : 0,
+    gnssValid, latitude: gnssValid ? lat / 1e7 : null, longitude: gnssValid ? lon / 1e7 : null,
+    batteryMillivolts: has(9) ? u16(35) : null, accuracyMetres: has(3) ? u16(26) : null,
+    fixAgeSeconds: has(4) ? u16(28) : null, satelliteCount: has(5) ? raw[30] : null,
+    tlvs: fields, rawBytes: raw, authenticatedBytes: raw.slice(0,56), authenticationTag: raw.slice(56),
+  };
 }

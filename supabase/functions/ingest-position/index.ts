@@ -294,7 +294,7 @@ async function handleTlv(
   // Both transports are request/response delivery opportunities. LTE collars
   // consume this response directly; a Home Hub converts the returned command
   // to the existing LoRa downlink packet while the collar RX window is open.
-  const pendingCommand = await claimNextCommand(
+  const pendingCommand = packet.protocolVersion === 3 ? null : await claimNextCommand(
     supabase,
     packet.deviceGuid16,
     metadata.ingestPath,
@@ -303,7 +303,7 @@ async function handleTlv(
 
   return json({
     accepted: true,
-    format: "tlv",
+    format: packet.protocolVersion === 3 ? "data_payload_v3" : "tlv",
     duplicate: row.duplicate,
     device_id: packet.deviceGuid16,
     message_id: packet.messageSequenceId,
