@@ -99,7 +99,7 @@ const char *link_name(TelemetryLink link)
 uint32_t telemetry_age_seconds(const CatTelemetry &telemetry)
 {
     constexpr uint32_t kPlausibleUnixTime = 1700000000U;
-    if (telemetry.observed_at >= kPlausibleUnixTime) {
+    if (!telemetry.payload_v3 && telemetry.observed_at >= kPlausibleUnixTime) {
         const std::time_t now = std::time(nullptr);
         if (now >= static_cast<std::time_t>(kPlausibleUnixTime)) {
             return now > static_cast<std::time_t>(telemetry.observed_at)
@@ -144,21 +144,35 @@ void add_device_json(cJSON *array, const CatRecord &cat)
     cJSON_AddStringToObject(item, "emoji", cat.appearance.emoji);
     cJSON_AddStringToObject(item, "colour", cat.appearance.marker_colour);
     cJSON_AddNumberToObject(item, "seq", cat.latest.sequence);
-    cJSON_AddNumberToObject(item, "time", cat.latest.observed_at);
+    if (!cat.latest.payload_v3 || cat.last_position_observed_at)
+        cJSON_AddNumberToObject(item, "time", cat.latest.payload_v3
+            ? cat.last_position_observed_at : cat.latest.observed_at);
     cJSON_AddStringToObject(item, "status", status_name(cat.latest.status_code));
     cJSON_AddStringToObject(item, "profile", profile_name(cat.latest.power_profile_code));
-    cJSON_AddBoolToObject(item, "errorPresent",
-                          cat.latest.status_code == 3 || (cat.latest.flags & 0x80U) != 0);
-    cJSON_AddNumberToObject(item, "flags", cat.latest.flags);
-    cJSON_AddNumberToObject(item, "txReasonCode", cat.latest.tx_reason);
+    const auto &t = cat.latest;
+    if (t.payload_v3) {
+        cJSON_AddNumberToObject(item, "payloadVersion", 3);
+        cJSON_AddNumberToObject(item, "messageType", t.message_type);
+        cJSON_AddNumberToObject(item, "payloadFlags", t.flags);
+        cJSON_AddBoolToObject(item, "errorPresent", t.status_code == 3 || (t.flags & 8));
+        if (t.valid_fields & (1U << 10)) cJSON_AddNumberToObject(item, "batteryPercent", t.battery_percent);
+        if (t.valid_fields & (1U << 9)) cJSON_AddNumberToObject(item, "batt", t.battery_mv);
+        if (t.valid_fields & (1U << 3)) cJSON_AddNumberToObject(item, "acc", t.accuracy_m);
+        if (t.valid_fields & (1U << 4)) cJSON_AddNumberToObject(item, "fixAge", t.fix_age_s);
+    } else {
+        cJSON_AddBoolToObject(item, "errorPresent",
+                              cat.latest.status_code == 3 || (cat.latest.flags & 0x80U) != 0);
+        cJSON_AddNumberToObject(item, "flags", cat.latest.flags);
+        cJSON_AddNumberToObject(item, "txReasonCode", cat.latest.tx_reason);
+        cJSON_AddNumberToObject(item, "batt", t.battery_mv);
+        cJSON_AddNumberToObject(item, "acc", 0);
+        cJSON_AddNumberToObject(item, "fixAge", 0);
+    }
     cJSON_AddNumberToObject(item, "lat",
                             cat.has_position ? cat.last_valid_latitude_e7 / 1.0e7 : 0.0);
     cJSON_AddNumberToObject(item, "lon",
                             cat.has_position ? cat.last_valid_longitude_e7 / 1.0e7 : 0.0);
     cJSON_AddBoolToObject(item, "hasGps", cat.has_position);
-    cJSON_AddNumberToObject(item, "batt", cat.latest.battery_mv);
-    cJSON_AddNumberToObject(item, "acc", 0);
-    cJSON_AddNumberToObject(item, "fixAge", 0);
     cJSON_AddNumberToObject(item, "rssi", cat.latest.rssi);
     cJSON_AddNumberToObject(item, "snr", cat.latest.snr);
     cJSON_AddStringToObject(item, "linkType", link_name(cat.latest.link));
@@ -167,7 +181,7 @@ void add_device_json(cJSON *array, const CatRecord &cat)
     cJSON_AddNumberToObject(item, "rxWindowMs", age >= 10U ? 0U : (10U - age) * 1000U);
     cJSON_AddBoolToObject(item, "stale", age >= 600U);
     cJSON_AddNumberToObject(item, "localId", cat.latest.revision);
-    cJSON_AddNumberToObject(item, "gatewayRxTime", cat.latest.observed_at);
+    if (!t.payload_v3) cJSON_AddNumberToObject(item, "gatewayRxTime", t.observed_at);
     cJSON_AddStringToObject(item, "verification",
                             cat.latest.source == TelemetrySource::Cloud ? "validated" : "pending");
     cJSON_AddItemToArray(array, item);
@@ -330,6 +344,8 @@ esp_err_t hub_presence_handler(httpd_req_t *request)
                             telemetry.position_simulated ? "simulated" : "gnss");
     if (telemetry.has_battery) {
         cJSON_AddNumberToObject(json, "battery_percent", telemetry.battery_percent);
+        if (telemetry.battery_mv)
+            cJSON_AddNumberToObject(json, "battery_mv", telemetry.battery_mv);
     } else {
         cJSON_AddNullToObject(json, "battery_percent");
     }

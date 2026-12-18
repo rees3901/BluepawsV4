@@ -1,4 +1,7 @@
-# Bluepaws Cat Tracker TLV Telemetry Protocol v1.2
+# BluePaws legacy TLV telemetry protocol v1.2
+
+For new firmware use [BluePaws Data Payload v3](DATA_PAYLOAD_V3.md).
+This document describes the earlier variable-length format.
 
 Status: locked packet-header, addressing, TLV set and authentication decisions
 Last updated: 2026-08-27

@@ -244,8 +244,12 @@
         return                { level: 1, label: 'Nearly Empty', color: '#ef4444' };
     }
 
-    function renderBatteryBars(millivolts) {
+    function renderBatteryBars(millivolts, percent) {
         var batt = millivolts == null ? {level:0,label:'No data',color:'#607d8b'} : getBatteryLevel(millivolts);
+        if (Number.isFinite(percent) && percent >= 0 && percent <= 100) {
+            batt = {level: Math.ceil(percent / 20), label: percent + '%',
+                color: percent <= 15 ? '#ff786e' : percent <= 30 ? '#ffca55' : '#39bc86'};
+        }
         // Build 5 bars inside the battery body — each bar is a rect
         // Battery body inner area: x 4–21, y 4.5–13.5 → 17px wide, 9px tall
         // 5 bars with gaps: each bar 2.6px wide, gap 0.8px
@@ -699,7 +703,7 @@
                 var ts = new Date().toISOString();
                 var tsShort = new Date().toLocaleTimeString();
                 var structured = { ts: ts, id: data.id, name: data.name, lat: (data.lat||0).toFixed(5), lon: (data.lon||0).toFixed(5), rssi: data.rssi, snr: data.snr, batt: data.batt, status: data.status, profile: data.profile, error: data.errorPresent ? 'Reported fault' : 'None' };
-                var logLine = data.name + ' id=' + data.id + ' lat=' + structured.lat + ' lon=' + structured.lon + ' rssi=' + data.rssi + ' batt=' + data.batt + 'mV';
+                var logLine = data.name + ' id=' + data.id + ' lat=' + structured.lat + ' lon=' + structured.lon + ' rssi=' + data.rssi + ' batt=' + (data.batt == null ? 'unknown' : data.batt + 'mV');
                 logEvent('RX', logLine, structured);
                 logDeviceEvent(data.id, '[' + tsShort + '] ' + logLine + ' snr=' + data.snr + ' status=' + data.status + ' profile=' + data.profile, structured);
                 updateDevice(data);
@@ -1287,7 +1291,7 @@
                 '<span class="label">Coordinates</span><span class="value">' + coordinateHtml(data) + '</span>' +
                 '<span class="label">Signal</span><span class="value">' + (data.entity === 'hub' ? hubSignal(data) : renderSignalBars(data.rssi, data.snr)) + '</span>' +
                 (data.entity === 'hub' ? hubDetailRows(data) :
-                    '<span class="label">Battery</span><span class="value">' + renderBatteryBars(data.batt) + '</span>' +
+                    '<span class="label">Battery</span><span class="value">' + renderBatteryBars(data.batt, data.batteryPercent) + '</span>' +
                     '<span class="label">Dist From Hub</span><span class="value">' + distStr + '</span>') +
             '</div>' +
             '<div class="card-actions popup-actions">' +
@@ -1559,7 +1563,9 @@
                     (fault ? '<div class="card-fault-row"><span class="error-badge" title="' + escapeHtml(fault.title) + '" aria-label="' + escapeHtml(fault.title) + '">' + escapeHtml(fault.label) + '</span></div>' : '') +
                     (offline ? '<div class="card-offline-summary">No reports for ' + lastSeenStr + '</div>' :
                     '<div class="card-indicators">' +
-                        '<span class="card-indicator-group">' + renderBatteryBars(isHub ? null : data.batt) + '</span>' +
+                        '<span class="card-indicator-group">' + (isHub
+                            ? renderBatteryBars(data.hub.battery_mv, data.hub.battery_percent)
+                            : renderBatteryBars(data.batt, data.batteryPercent)) + '</span>' +
                         '<span class="card-indicator-group">' + (isHub ? hubSignal(data, stale) : renderSignalBars(data.rssi, data.snr) + renderTransportBadge(data.linkType)) + '</span>' +
                         (isHub ? '' : '<span class="collar-awake" data-awake="' + dev.id + '" hidden></span>') +
                         (hubPortableMode && bleResults[dev.id] ? '<span class="card-indicator-group">' + renderBleProximity(bleResults[dev.id].rssi) + '</span>' : '') +

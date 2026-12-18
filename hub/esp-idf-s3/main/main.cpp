@@ -1,4 +1,15 @@
+#ifdef BLUEPAWS_WIO
+#include "board.h"
+#include "home_hub_testbed_telemetry.h"
+#else
 #include "guition_jc3248w535c.h"
+#define hub_board_touch_count guition_jc3248w535c_touch_count
+#define hub_board_take_pinch_steps guition_jc3248w535c_take_pinch_steps
+#define hub_board_backlight_set guition_jc3248w535c_backlight_set
+#define hub_board_display_start guition_jc3248w535c_display_start
+#define hub_board_sd_info_t guition_jc3248w535c_sd_info_t
+#define hub_board_sd_mount guition_jc3248w535c_sd_mount
+#endif
 
 #include "bluepaws/cat_simulator.h"
 #include "bluepaws/cat_store.h"
@@ -54,6 +65,30 @@ lv_obj_t *network_label = nullptr;
 lv_obj_t *wifi_status_label = nullptr;
 lv_obj_t *bluetooth_status_label = nullptr;
 lv_obj_t *clock_label = nullptr;
+#ifdef BLUEPAWS_WIO
+lv_obj_t *battery_label = nullptr;
+lv_obj_t *battery_detail = nullptr;
+
+void refresh_battery() {
+    const auto reading = bluepaws::testbed::telemetrySample(0);
+    const unsigned pct = reading.battery_percent;
+    if (reading.has_battery) {
+        const char *icon = pct <= 10 ? LV_SYMBOL_BATTERY_EMPTY :
+                           pct <= 30 ? LV_SYMBOL_BATTERY_1 :
+                           pct <= 60 ? LV_SYMBOL_BATTERY_2 :
+                           pct <= 85 ? LV_SYMBOL_BATTERY_3 : LV_SYMBOL_BATTERY_FULL;
+        lv_label_set_text_fmt(battery_label, "%s %u%%", icon, pct);
+        if (battery_detail)
+            lv_label_set_text_fmt(battery_detail, "Battery: %u mV  |  Estimated %u%%",
+                                  unsigned(reading.battery_mv), pct);
+    } else {
+        lv_label_set_text(battery_label, LV_SYMBOL_BATTERY_EMPTY " --");
+        if (battery_detail) lv_label_set_text(battery_detail, "Battery reading unavailable");
+    }
+    lv_obj_set_style_text_color(battery_label, lv_color_hex(!reading.has_battery
+        ? 0xA0B5C3 : pct <= 15 ? 0xFF786E : pct <= 30 ? 0xFFCA55 : 0x4AE2B7), 0);
+}
+#endif
 lv_obj_t *mode_confirmation = nullptr;
 lv_obj_t *mode_confirmation_title = nullptr;
 lv_obj_t *mode_confirmation_body = nullptr;
@@ -343,13 +378,13 @@ void map_pressed(lv_event_t *)
     lv_indev_get_point(indev, &map_press_start);
     map_press_active = true;
     map_press_moved = false;
-    map_press_multitouch = guition_jc3248w535c_touch_count() > 1;
+    map_press_multitouch = hub_board_touch_count() > 1;
 }
 
 void map_pressing(lv_event_t *)
 {
     if (!map_press_active) return;
-    const int8_t pinch_steps = guition_jc3248w535c_take_pinch_steps();
+    const int8_t pinch_steps = hub_board_take_pinch_steps();
     if (pinch_steps != 0) {
         const int zoom = std::clamp(static_cast<int>(viewport.zoom()) +
                                     pinch_steps, 5, 17);
@@ -358,7 +393,7 @@ void map_pressing(lv_event_t *)
         refresh_markers();
         map_press_multitouch = true;
     }
-    if (guition_jc3248w535c_touch_count() > 1) {
+    if (hub_board_touch_count() > 1) {
         map_press_multitouch = true;
         last_map_tap_ms = 0;
         return;
@@ -509,11 +544,28 @@ void mode_changed(lv_event_t *)
     lv_obj_move_foreground(mode_confirmation);
 }
 
+static const char *collar_battery(const bluepaws::CatTelemetry &t)
+{
+    static char label[10];
+    if (t.payload_v3 && !(t.valid_fields & (1U << 10))) {
+        if (!(t.valid_fields & (1U << 9))) return "--";
+        std::snprintf(label, sizeof(label), "%u mV", unsigned(t.battery_mv));
+    } else {
+        std::snprintf(label, sizeof(label), "%u%%", unsigned(t.battery_percent));
+    }
+    return label;
+}
+
 void update_runtime()
 {
     const uint32_t now_ms = static_cast<uint32_t>(esp_timer_get_time() / 1000ULL);
+#ifdef BLUEPAWS_WIO
+    bluepaws::cloud::drain(store);
+    if (wio_update(store, viewport)) refresh_tiles();
+#else
     const std::size_t cloud_updates = bluepaws::cloud::drain(store);
     if (!cloud_authorized && cloud_updates == 0) simulator.update(now_ms, store);
+#endif
 
     bluepaws::cloud::ControlUpdate control{};
     while (bluepaws::cloud::takeControlUpdate(control)) {
@@ -560,6 +612,9 @@ void update_runtime()
     }
     bluepaws::web::updateSnapshot(store, cloud, settings, bluetooth);
     refresh_settings_status(cloud);
+#ifdef BLUEPAWS_WIO
+    refresh_battery();
+#endif
 
     if (mode_confirmation == nullptr ||
         lv_obj_has_flag(mode_confirmation, LV_OBJ_FLAG_HIDDEN)) {
@@ -605,6 +660,10 @@ void update_runtime()
         const auto *cat = store.at(i);
         if (cat != nullptr && now_ms - cat->latest.received_at_ms <= 3600000U) ++recent;
     }
+#ifdef BLUEPAWS_WIO
+    lv_label_set_text_fmt(safety_label, "%u seen in last hour", recent);
+    lv_label_set_text(summary_label, wio_status());
+#else
     if (store.size() > 0 && recent == store.size()) {
         lv_label_set_text(safety_label, LV_SYMBOL_OK " All pets accounted for");
         lv_obj_set_style_text_color(safety_label, lv_color_hex(0x69F7D8), 0);
@@ -616,6 +675,7 @@ void update_runtime()
     lv_label_set_text_fmt(summary_label, "%u collars  |  %s",
                           static_cast<unsigned>(store.size()),
                           tile_pack_available() ? "SD map ready" : "Map pack unavailable");
+#endif
     for (std::size_t i = 0; i < drawer_rows.size(); ++i) {
         const auto *cat = store.at(i);
         if (cat == nullptr) {
@@ -624,9 +684,9 @@ void update_runtime()
         }
         lv_obj_remove_flag(drawer_rows[i], LV_OBJ_FLAG_HIDDEN);
         lv_label_set_text_fmt(lv_obj_get_child(drawer_rows[i], 0),
-                              "%u  %s\n%u%%  %d dBm  %lus",
+                              "%u  %s\n%s  %d dBm  %lus",
                               static_cast<unsigned>(i + 1), cat->name,
-                              cat->latest.battery_percent, cat->latest.rssi,
+                              collar_battery(cat->latest), cat->latest.rssi,
                               static_cast<unsigned long>((now_ms - cat->latest.received_at_ms) / 1000U));
     }
     refresh_markers();
@@ -794,7 +854,7 @@ void brightness_changed(lv_event_t *event)
 {
     auto *slider = static_cast<lv_obj_t *>(lv_event_get_target(event));
     const int value = lv_slider_get_value(slider);
-    guition_jc3248w535c_backlight_set(value);
+    hub_board_backlight_set(value);
     if (brightness_value != nullptr)
         lv_label_set_text_fmt(brightness_value, "%d%%", value);
     if (lv_event_get_code(event) == LV_EVENT_RELEASED) {
@@ -831,6 +891,9 @@ void show_settings_tab(uint8_t tab)
     scan_dropdown = nullptr;
     brightness_value = nullptr;
     info_label = nullptr;
+#ifdef BLUEPAWS_WIO
+    battery_detail = nullptr;
+#endif
     settings_cat_labels.fill(nullptr);
     lv_obj_clean(settings_body);
     for (std::size_t i = 0; i < settings_tabs.size(); ++i) {
@@ -909,7 +972,11 @@ void show_settings_tab(uint8_t tab)
         lv_label_set_text_fmt(brightness_value, "%u%%",
                               settings.brightness_percent);
         auto *note = make_label(settings_body,
+#ifdef BLUEPAWS_WIO
+            "Battery percentage is estimated from voltage. Charging can raise the estimate.",
+#else
             "Brightness is saved on release. Battery level is unavailable on this board.",
+#endif
             0x9CDBE8, &lv_font_montserrat_14);
         lv_obj_set_pos(note, 8, 125);
         lv_obj_set_width(note, 438);
@@ -929,6 +996,11 @@ void show_settings_tab(uint8_t tab)
         lv_obj_set_pos(info_label, 9, 8);
         lv_obj_set_width(info_label, 438);
         lv_label_set_long_mode(info_label, LV_LABEL_LONG_WRAP);
+#ifdef BLUEPAWS_WIO
+        battery_detail = make_label(settings_body, "", 0xFFFFFF, &lv_font_montserrat_18);
+        lv_obj_set_pos(battery_detail, 9, 170);
+        refresh_battery();
+#endif
         refresh_settings_status(bluepaws::cloud::status());
     }
 }
@@ -978,8 +1050,8 @@ void refresh_settings_status(const bluepaws::cloud::Status &cloud)
                 continue;
             }
             lv_label_set_text_fmt(settings_cat_labels[i],
-                "%u. %s   %u%%   %lus ago", static_cast<unsigned>(i + 1),
-                cat->name, cat->latest.battery_percent,
+                "%u. %s   %s   %lus ago", static_cast<unsigned>(i + 1),
+                cat->name, collar_battery(cat->latest),
                 static_cast<unsigned long>((now_ms - cat->latest.received_at_ms) / 1000U));
         }
     }
@@ -1031,7 +1103,7 @@ void settings_opened(lv_event_t *)
     show_settings_tab(settings_tab);
 }
 
-void create_ui(const guition_jc3248w535c_sd_info_t &sd)
+void create_ui(const hub_board_sd_info_t &sd)
 {
     sd_mounted = sd.mounted;
     lv_obj_t *screen = lv_screen_active();
@@ -1069,6 +1141,11 @@ void create_ui(const guition_jc3248w535c_sd_info_t &sd)
     lv_obj_set_pos(bluetooth_status_label, 315, 12);
     clock_label = make_label(header, "--:--", 0xFFFFFF, &lv_font_montserrat_14);
     lv_obj_set_pos(clock_label, 357, 15);
+#ifdef BLUEPAWS_WIO
+    lv_obj_set_width(network_label, 314);
+    battery_label = make_label(header, "", 0xA0B5C3, &lv_font_montserrat_18);
+    lv_obj_set_pos(battery_label, 331, 29);
+#endif
     make_control(header, LV_SYMBOL_SETTINGS, 431, 5, 43, 40, settings_opened);
 
     map_view = lv_obj_create(screen);
@@ -1198,13 +1275,13 @@ extern "C" void app_main(void)
              static_cast<unsigned long>(esp_get_free_heap_size()),
              static_cast<unsigned long>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM)));
 
-    lv_display_t *display = guition_jc3248w535c_display_start();
+    lv_display_t *display = hub_board_display_start();
     if (display == nullptr) {
         ESP_LOGE(kTag, "Display/touch initialization failed");
         return;
     }
-    guition_jc3248w535c_sd_info_t sd{};
-    const esp_err_t sd_result = guition_jc3248w535c_sd_mount(&sd);
+    hub_board_sd_info_t sd{};
+    const esp_err_t sd_result = hub_board_sd_mount(&sd);
     if (sd_result != ESP_OK) {
         ESP_LOGW(kTag, "Continuing without SD: %s", esp_err_to_name(sd_result));
     }
@@ -1214,7 +1291,7 @@ extern "C" void app_main(void)
     std::strncpy(settings.primary.password, HOME_HUB_WIFI_PASSWORD,
                  sizeof(settings.primary.password) - 1);
     bluepaws::settings_store::load(settings);
-    guition_jc3248w535c_backlight_set(settings.brightness_percent);
+    hub_board_backlight_set(settings.brightness_percent);
     simulator.reset(kHome, static_cast<uint32_t>(esp_timer_get_time() / 1000ULL));
 
     if (lvgl_port_lock(0)) {

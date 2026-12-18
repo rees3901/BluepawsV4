@@ -37,7 +37,14 @@ ApplyResult CatStore::apply(const CatTelemetry &telemetry) {
         *record = {};
         record->device_id = telemetry.device_id;
         result = ApplyResult::Added;
-    } else {
+    } else if (telemetry.payload_v3 && record->has_radio_sequence) {
+        // One monotonic 16-bit sequence per source, independent of GNSS time.
+        const auto delta = uint16_t(telemetry.sequence - record->radio_sequence);
+        if (!delta || delta >= 0x8000) return ApplyResult::IgnoredStale;
+    } else if (!telemetry.payload_v3) {
+        if (record->has_radio_sequence &&
+            telemetry.observed_at < record->last_position_observed_at)
+            return ApplyResult::IgnoredStale;
         const auto &current = record->latest;
         const bool older = telemetry.observed_at < current.observed_at;
         const bool same_time_older_revision =
@@ -52,8 +59,18 @@ ApplyResult CatStore::apply(const CatTelemetry &telemetry) {
         }
     }
 
+    if (telemetry.payload_v3) {
+        record->has_radio_sequence = true;
+        record->radio_sequence = uint16_t(telemetry.sequence);
+        // A delayed RF sample must not replace a newer cloud snapshot.
+        if (record->latest.source == TelemetrySource::Cloud &&
+            telemetry.observed_at < record->latest.observed_at)
+            return ApplyResult::IgnoredStale;
+    }
+    // Check-ins can update contact and power without advancing the fix.
     record->latest = telemetry;
-    if (telemetry.position_valid) {
+    if (telemetry.position_valid && (!record->has_position ||
+        telemetry.observed_at >= record->last_position_observed_at)) {
         record->last_valid_latitude_e7 = telemetry.latitude_e7;
         record->last_valid_longitude_e7 = telemetry.longitude_e7;
         record->last_position_observed_at = telemetry.observed_at;

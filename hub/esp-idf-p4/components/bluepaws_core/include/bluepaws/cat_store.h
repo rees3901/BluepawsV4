@@ -48,6 +48,11 @@ struct CatTelemetry {
     uint8_t power_profile_code = 1;
     uint8_t flags = 0;
     uint8_t tx_reason = 0;
+    bool payload_v3 = false;
+    uint8_t message_type = 0;
+    uint16_t valid_fields = 0;
+    uint16_t accuracy_m = 0;
+    uint16_t fix_age_s = 0;
 };
 
 struct CatAppearance {
@@ -65,6 +70,8 @@ struct CatRecord {
     uint32_t last_position_observed_at = 0;
     bool has_position = false;
     CatAppearance appearance{};
+    bool has_radio_sequence = false;
+    uint16_t radio_sequence = 0;
 };
 
 enum class ApplyResult : uint8_t {
