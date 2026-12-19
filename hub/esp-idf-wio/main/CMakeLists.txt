@@ -10,3 +10,7 @@ idf_component_register(
 target_compile_definitions(${COMPONENT_LIB} PRIVATE BLUEPAWS_WIO=1 HOME_HUB_WIFI_SSID="")
 idf_component_get_property(LVGL_LIB lvgl__lvgl COMPONENT_LIB)
 target_compile_options(${LVGL_LIB} PRIVATE -DLV_LVGL_H_INCLUDE_SIMPLE)
+
+# Keep CatStore's capacity identical in the core and all consumers.
+idf_component_get_property(CORE_LIB bluepaws_core COMPONENT_LIB)
+target_compile_definitions(${CORE_LIB} PUBLIC BLUEPAWS_WIO=1)

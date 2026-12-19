@@ -1,6 +1,11 @@
 #include "home_hub_cloud.h"
 
-#if __has_include("home_hub_secrets.h")
+#ifdef BLUEPAWS_WIO
+// Never fall back to another board's bearer when the Wio is unprovisioned.
+#if __has_include("../../esp-idf-wio/main/home_hub_secrets.h")
+#include "../../esp-idf-wio/main/home_hub_secrets.h"
+#endif
+#elif __has_include("home_hub_secrets.h")
 #include "home_hub_secrets.h"
 #endif
 #include "home_hub_config.h"
@@ -40,7 +45,7 @@
 #include <sys/time.h>
 #include <time.h>
 
-#if !defined(HOME_HUB_GATEWAY_TOKEN) && defined(CLOUD_BEARER_TOKEN)
+#if !defined(BLUEPAWS_WIO) && !defined(HOME_HUB_GATEWAY_TOKEN) && defined(CLOUD_BEARER_TOKEN)
 #define HOME_HUB_GATEWAY_TOKEN CLOUD_BEARER_TOKEN
 #endif
 #ifndef HOME_HUB_GATEWAY_TOKEN
@@ -832,9 +837,9 @@ bool post_hub_presence() {
         cJSON_AddNullToObject(json, "battery_percent");
     }
     cJSON_AddBoolToObject(json, "position_simulated", telemetry.position_simulated);
-    // The P4 testbed has no physical GNSS sample yet. Never invent fix quality
-    // for its configured fallback position.
-    cJSON_AddBoolToObject(json, "gnss_valid", false);
+    // Only a fresh physical position is a valid GNSS fix.
+    cJSON_AddBoolToObject(json, "gnss_valid",
+                         telemetry.has_position && !telemetry.position_simulated);
     cJSON_AddNullToObject(json, "sat_count");
     cJSON_AddNullToObject(json, "acc_m");
     cJSON_AddNullToObject(json, "hdop");
@@ -1289,7 +1294,13 @@ bool start(const hub::Settings &settings) {
     g_status.reporting_profile = settings.reporting_profile;
     g_status.control_poll_seconds = hub::kControlPollIdleMs / 1000U;
     portEXIT_CRITICAL(&g_status_lock);
+    // One position and one newer presence per device. Allow a cached and
+    // a live snapshot to overlap before the next display refresh.
+#ifdef BLUEPAWS_WIO
+    g_updates = xQueueCreate(kMaximumCats * 4, sizeof(CloudUpdate));
+#else
     g_updates = xQueueCreate(kMaximumCats * 2, sizeof(CloudUpdate));
+#endif
     g_controls = xQueueCreate(1, sizeof(ControlUpdate));
     g_wifi = xEventGroupCreate();
     if (g_wifi_scan == nullptr) {

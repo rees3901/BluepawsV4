@@ -9,7 +9,7 @@ namespace {
 
 constexpr double kPi = 3.1415926535897932384626433832795;
 constexpr double kMetresPerLatitudeDegree = 111320.0;
-constexpr std::array<const char *, kMaximumCats> kNames{
+constexpr std::array<const char *, 8> kNames{
     "Podge", "Carrie", "Charlie", "Mabel", "Jasper", "Luna", "Milo", "Willow",
 };
 
@@ -27,8 +27,8 @@ void CatSimulator::update(uint32_t now_ms, CatStore &store) const {
     const double longitude_metres = kMetresPerLatitudeDegree *
         std::max(0.1, std::cos(origin_.latitude * kPi / 180.0));
 
-    for (std::size_t i = 0; i < kMaximumCats; ++i) {
-        const double phase = i * (2.0 * kPi / kMaximumCats);
+    for (std::size_t i = 0; i < kNames.size(); ++i) {
+        const double phase = i * (2.0 * kPi / kNames.size());
         const double radius_metres = 35.0 + i * 17.0;
         const double angle = phase + elapsed_seconds * (0.004 + i * 0.00035);
         const double north_metres = std::sin(angle) * radius_metres;

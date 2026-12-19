@@ -701,7 +701,8 @@ bool start_server_now()
     }
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.stack_size = 8192;
+    // Request handlers copy the entire household onto their stack.
+    config.stack_size = 8192 + (kMaximumCats - 8) * sizeof(CatRecord);
     // Hosted Wi-Fi and mDNS share lwIP's descriptor pool. Keep
     // HTTP below that ceiling and rotate idle browser connections with LRU.
     config.max_open_sockets = 4;

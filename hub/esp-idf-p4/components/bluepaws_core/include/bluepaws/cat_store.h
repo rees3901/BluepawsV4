@@ -7,7 +7,11 @@
 
 namespace bluepaws {
 
+#ifdef BLUEPAWS_WIO
+constexpr std::size_t kMaximumCats = 16;
+#else
 constexpr std::size_t kMaximumCats = 8;
+#endif
 constexpr std::size_t kCatNameBytes = 25;
 constexpr std::size_t kAvatarEmojiBytes = 9;
 constexpr std::size_t kMarkerColourBytes = 8;
