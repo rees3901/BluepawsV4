@@ -56,6 +56,10 @@ constexpr std::size_t kTileSlots = 9;
 constexpr std::array<uint32_t, bluepaws::kMaximumCats> kMarkerColours{
     0x18B8E8, 0xFF6B52, 0x20D6A2, 0xFFB000,
     0x8B5CF6, 0x00B8C8, 0x70574E, 0x1976D2,
+#ifdef BLUEPAWS_WIO
+    0xBA3974, 0x238942, 0xD96C19, 0x4653AB,
+    0xA64AC9, 0x017E87, 0x9D3535, 0x4C637C,
+#endif
 };
 
 bluepaws::CatStore store;
@@ -589,7 +593,8 @@ void update_runtime()
 
     bluepaws::cloud::ControlUpdate control{};
     while (bluepaws::cloud::takeControlUpdate(control)) {
-        if (control.revision <= settings.cloud_settings_revision) continue;
+        if (control.revision <= settings.cloud_settings_revision ||
+            (pending_control && control.revision <= pending_control_revision)) continue;
         bluepaws::hub::Settings proposed = settings;
         proposed.bluetooth_enabled = control.bluetooth_enabled;
         proposed.reporting_profile = control.reporting_profile;
@@ -621,8 +626,10 @@ void update_runtime()
     bluepaws::bluetooth::apply(settings.bluetooth_enabled, cloud.effective_mode);
     const bluepaws::bluetooth::Status bluetooth = bluepaws::bluetooth::status();
     if (pending_control && bluetooth.settled) {
-        settings.cloud_settings_revision = pending_control_revision;
-        if (bluepaws::settings_store::save(settings)) {
+        auto confirmed = settings;
+        confirmed.cloud_settings_revision = pending_control_revision;
+        if (bluepaws::settings_store::save(confirmed)) {
+            settings.cloud_settings_revision = pending_control_revision;
             bluepaws::cloud::acknowledgeControlUpdate(
                 pending_control_revision, settings.bluetooth_enabled,
                 settings.reporting_profile);

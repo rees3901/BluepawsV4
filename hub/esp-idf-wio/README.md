@@ -31,8 +31,13 @@ without checking the attached board. No SD formatting is performed.
   Without SOC the screen shows voltage when available.
   The shared store rejects older observations during a session. No persistent
   replay protection, RF forwarding or downlinks in this build.
-- Leave cloud sync disabled until the gateway identity and token are
-  provisioned together. No demo collars or simulated battery. Speaker,
+- The Wio uses cloud gateway 0040. Keep its own HOME_HUB_GATEWAY_TOKEN
+  in ignored main/home_hub_secrets.h. Never copy the P4 token. Rebuild
+  home_hub_cloud.cpp after adding a previously absent header (clean build).
+  The RF destination remains 0020 for existing collars. In Home or Portable
+  mode with internet access, verify a successful self-report and a matching
+  applied revision in hub_presence. Off-Grid suspends cloud requests.
+  No demo collars or simulated battery. Speaker,
   mic and side buttons are pending hardware validation.
 
 The ADS1115 at 0x48 reads AIN0 via the 2:1 divider enabled by P1.7.

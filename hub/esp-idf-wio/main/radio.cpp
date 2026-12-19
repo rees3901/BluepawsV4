@@ -78,7 +78,7 @@ bool configure() {
         command({0x82,255,255,255});
 }
 
-constexpr auto gateway = packet::hub_id(HOME_HUB_GATEWAY_GUID);
+constexpr auto gateway = packet::hub_id(HOME_HUB_LORA_DESTINATION);
 static_assert(gateway && gateway % 16 == 0, "Invalid Home Hub ID");
 
 bool authenticate(uint16_t source, const uint8_t *buf, size_t body) {

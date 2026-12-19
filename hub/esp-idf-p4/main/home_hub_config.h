@@ -9,7 +9,13 @@
 #ifndef HOME_HUB_WIFI_PASSWORD
 #define HOME_HUB_WIFI_PASSWORD ""
 #endif
+#ifdef BLUEPAWS_WIO
+#define HOME_HUB_GATEWAY_GUID "0040"
+// Keep receiving the existing collar fleet while it still targets 0020.
+#define HOME_HUB_LORA_DESTINATION "0020"
+#else
 #define HOME_HUB_GATEWAY_GUID "0020"
+#endif
 #define HOME_HUB_INGEST_URL \
     "https://ykcdaonkvwemedotdpdr.supabase.co/functions/v1/ingest-position"
 #define HOME_HUB_SNAPSHOT_URL \
