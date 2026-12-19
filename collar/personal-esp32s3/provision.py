@@ -53,8 +53,23 @@ def collar_header(bundle, ident):
     octets = ",".join(f"0x{b:02x}" for b in key)
     return ("#pragma once\n#include <stdint.h>\n"
             f"constexpr uint16_t PERSONAL_DEVICE_ID = {ident};\n"
-            f"constexpr uint16_t PERSONAL_HUB_ID = 0x{bundle['gateways'][0]['gateway_guid16']};\n"
             f"static const uint8_t PERSONAL_HMAC_KEY[32] = {{{octets}}};\n")
+
+def wio_keys(bundle):
+    """Render the Wio source-key table without any gateway or bearer credentials."""
+    rows = {}
+    for device in bundle["devices"]:
+        ident = device["device_id"]
+        if type(ident) is not int or not 0 < ident < 65535 or not ident % 16 or ident in rows:
+            raise ValueError("Invalid or duplicate collar ID")
+        key = base64.b64decode(device["hmac_key_b64"], validate=True)
+        if len(key) != 32 or not any(key):
+            raise ValueError("Invalid collar key")
+        rows[ident] = "{" + str(ident) + ", {" + ",".join(map(str, key)) + "}},\n"
+    if not rows:
+        raise ValueError("Empty collar bundle")
+    return "".join(rows.values())
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -63,9 +78,18 @@ def main():
     parser.add_argument("--ssid", default="Reesnet Guest")
     parser.add_argument("--ids", nargs="+", type=int, default=[3001, 3002, 3003, 3004])
     parser.add_argument("--hub", default="0030")
-    parser.add_argument("--select", type=int)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--select", type=int)
+    action.add_argument("--export-wio-keys", action="store_true")
     args = parser.parse_args()
     path = PRIVATE / "credentials.json"
+    if args.export_wio_keys:
+        output = ROOT / "hub/esp-idf-wio/main/collar_keys.inc"
+        if output.is_symlink() or output.exists():
+            parser.error("Wio key table exists. Preserve it and reconcile IDs privately.")
+        private_write(output, wio_keys(json.loads(path.read_text())), overwrite=False)
+        print("Created local Wio collar key table. Rebuild Wio before use.")
+        return
     if args.select is not None:
         bundle = json.loads(path.read_text())
         private_write(PRIVATE / "personal_config.h", collar_header(bundle, args.select), overwrite=True)

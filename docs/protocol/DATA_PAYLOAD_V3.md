@@ -94,11 +94,11 @@ remain open. A valid tag alone cannot establish freshness.
 
 ## Rollout and test
 
-The Wio SX1262 is receive-only. Existing collar transmitters, legacy receivers,
-HTTPS presence JSON and stored records keep their existing
-formats. Switch a test sender to the shared encoder and provision matching keys
-before over-the-air tests. Supabase accepts v3 collar reports over LTE and LoRa, including offline replay.
-Wio forwarding and v3 collar transmission still need enabling separately.
+The [XIAO field target](../../collar/personal-esp32s3/README.md) sends V3
+only. Provision matching keys before over-the-air tests. The Wio SX1262
+is receive-only. Legacy lab targets and already flashed collars retain
+their formats. Supabase accepts V3 over LTE and LoRa, including offline replay.
+Wio forwarding still needs enabling separately.
 Do not provision production keys in source control.
 
 Run `node tools/test_home_hub_core.mjs` and build `hub/esp-idf-wio` with

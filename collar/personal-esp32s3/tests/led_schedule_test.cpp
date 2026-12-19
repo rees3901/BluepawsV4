@@ -22,18 +22,4 @@ int main() {
     assert(!s.due(2599,false)); assert(s.due(2600,false));
     s.stop(); s.enterLost(); assert(s.due(3000,true));
     assert(!s.due(3059,true)); assert(s.due(3060,true));
-    uint8_t p[BP_MAX_PACKET_SIZE]; personal::CommandRecord cache[1]{};
-    pkt_init(p,48,3004,1,0,STATUS_HOME,PROFILE_NORMAL,0,TX_CONFIG);
-    pkt_add_tlv_u8(p,personal::LedActionTlv,1);
-    pkt_add_tlv_u16(p,personal::LedDurationTlv,600);
-    pkt_add_tlv_u16(p,personal::LedIntervalTlv,60);
-    auto n=pkt_finalize(p);
-    using personal::CommandResult;
-    assert(personal::command(p,n,3004,48,1000,cache,1,true)==CommandResult::Apply);
-    assert(personal::command(p,n,3004,48,1000,cache,1,false)==CommandResult::Reject);
-    assert(personal::command(p,n,3004,48,0,cache,1,true)==CommandResult::Reject);
-    assert(personal::command(p,n,3003,48,1000,cache,1,true)==CommandResult::Reject);
-    cache[0].sequence=1; cache[0].reason=TX_CONFIG; cache[0].length=pkt_tlv_len(p);
-    memcpy(cache[0].bytes,p+BP_HEADER_SIZE,cache[0].length);
-    assert(personal::command(p,n,3004,48,1000,cache,1,true)==CommandResult::Duplicate);
 }

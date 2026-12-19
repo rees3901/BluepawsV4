@@ -25,6 +25,7 @@ without checking the attached board. No SD formatting is performed.
   with fixed 64-byte [BluePaws Data Payload v3](../../docs/protocol/DATA_PAYLOAD_V3.md)
   framing. This receiver excludes legacy, cloud-addressed, broadcast,
   ACK and configuration packets from the map. It does not transmit.
+  For XIAO collars follow the [V3 staging guide](../../collar/personal-esp32s3/README.md).
   To admit local markers add ignored main/collar_keys.inc entries of the
   form {numeric_id, {32 key bytes}}, one per collar. Use actual provisioned
   keys only. Collar percentage comes from valid reported SOC.

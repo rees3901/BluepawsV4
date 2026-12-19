@@ -1,7 +1,6 @@
 #pragma once
 #include <stdint.h>
 namespace personal {
-constexpr uint8_t LedActionTlv = 0xFA, LedDurationTlv = 0xFB, LedIntervalTlv = 0xFC;
 struct LedSchedule {
     uint32_t until = 0, next = 0;
     bool suppressLost = false;
