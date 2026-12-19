@@ -1,30 +1,14 @@
-# Bluepaws V4
+# BluePaws V4
 
-Unified firmware repository for the Bluepaws animal tracker system. Both the transmitting collar and receiving home hub share a single codebase with a common TLV binary protocol and configuration library.
+Start with the [hardware and firmware targets](docs/firmware/TARGETS.md).
+The Wio Tracker L2 Pro is the canonical Home Hub. The field collars use
+Seeed XIAO ESP32-S3, Wio SX1262 B2B and L76K. The planned custom collar
+combines nRF52840, SX1262 and Sequans Monarch 2 GM02SP for LTE and GNSS.
+The Nordic and Walter development boards test different parts of that design.
 
-## System Overview
-
-| Component | MCU | Radio | Connectivity |
-|-----------|-----|-------|-------------|
-| **Collar** | nRF52840 | SX1262 LoRa | Sequans Monarch 2 GM02SP (LTE-M/NB-IoT + GNSS), BLE |
-| **Home Hub** | ESP32-S3 | SX1262 LoRa | WiFi, BLE beacon |
-
-**Data paths:**
-- Collar -> LoRa -> Home Hub -> log + display -> WiFi -> Cloud
-- Collar -> LTE-M/NB-IoT -> Cloud via REST POST
-
-**Battery target:** 30+ days at 10-minute wake intervals.
-
-## Hardware
-
-| Part | Role | Key Specs |
-|------|------|-----------|
-| **nRF52840** (Seeed XIAO BLE Sense) | Collar MCU | ARM Cortex-M4F, BLE 5.0, 256KB RAM |
-| **SX1262** | LoRa transceiver | 150 MHz-960 MHz, +22 dBm, LoRa/FSK |
-| **[Sequans Monarch 2 GM02SP](https://sequans.com/products/monarch-2-gm02s/)** | Cellular + GNSS | LTE Cat M1/NB-IoT, integrated GNSS, 1uA deep sleep, 23 dBm TX, EAL5+ secure enclave, iSIM, single 2.2V rail, global bands |
-| **ESP32-S3** (Seeed XIAO) | Hub MCU | Dual-core, WiFi, BLE 5.0, 512KB SRAM |
-
-The Sequans GM02SP replaces the previous BG77 + L76K combination. A single module handles both cellular IoT and GPS positioning, simplifying the collar BOM and reducing power draw.
+**Radio compatibility** The current XIAO fleet needs its existing TLV receiver.
+The Wio receives [Data Payload V3](docs/protocol/DATA_PAYLOAD_V3.md).
+Cloud visibility alone does not confirm a direct radio link.
 
 ### Independent Walter LTE testbed
 
@@ -37,7 +21,7 @@ credentials or flashing. It boots idle and is not a default build/upload target.
 ## Repository Structure
 
 The top level is organised by responsibility. Firmware stays under the physical
-product it runs on; the two Home Hub implementations are grouped together so
+product it runs on; the Home Hub implementations are grouped together so
 that `hub` and `home-hub` no longer appear to be separate products.
 
 ```text
@@ -56,12 +40,16 @@ BluepawsV4/
 │   ├── library.json                  # PlatformIO library manifest
 │   ├── bp_protocol.h                 # Shared protocol implementation header
 │   └── bp_config.h                   # LoRa params, profiles, timing
-├── collar/                           # nRF52840 collar firmware
+├── collar/                           # Collar implementations
+│   ├── personal-esp32s3/             # XIAO field collars
+│   ├── walter/                       # LTE and GNSS testbed
 │   ├── src/main.cpp
 │   └── include/collar_pins.h
 ├── hub/                              # All Home Hub implementations
 │   ├── platformio/                   # Heltec ESP32-S3 prototype + LittleFS UI
-│   ├── esp-idf-p4/                   # ESP32-P4 production testbed
+│   ├── esp-idf-wio/                  # Canonical Wio Home Hub
+│   ├── esp-idf-s3/                   # GUITION S3 reference
+│   ├── esp-idf-p4/                   # P4 reference and shared services
 │   ├── maps/                         # Offline map-pack inputs and guidance
 │   └── tests/esp-idf-p4/             # Host tests for the P4 core
 ├── diagnostics/
@@ -146,15 +134,10 @@ See:
 - [`docs/development/ENVIRONMENT_MATRIX.md`](docs/development/ENVIRONMENT_MATRIX.md) for DEV vs PROD separation rules.
 - [`docs/operations/PRODUCTION_READINESS_CHECKLIST.md`](docs/operations/PRODUCTION_READINESS_CHECKLIST.md) for the pre-launch security and operational checklist.
 
-## TLV Protocol v1.2
+## Existing TLV v1.2 devices
 
-The canonical protocol document is:
-
-```text
-docs/protocol/TLV_PROTOCOL_V1_2.md
-```
-
-The system is moving away from production JSON telemetry. JSON remains useful for debugging, logs, exports and admin APIs, but LoRa and cellular telemetry should use the compact binary TLV packet.
+The following packet and relay details describe [TLV v1.2](docs/protocol/TLV_PROTOCOL_V1_2.md).
+For new firmware use the fixed [64-byte Data Payload V3](docs/protocol/DATA_PAYLOAD_V3.md).
 
 Locked packet shape:
 
@@ -217,22 +200,16 @@ Hub CSV or debug log format should be derived from decoded TLV fields, not treat
 
 ## Building
 
-Requires [PlatformIO](https://platformio.org/).
-
-```bash
-# Build both targets
-pio run
-
-# Build collar only
-pio run -e collar
-
-# Build hub only
-pio run -e hub
-
-# Upload to connected device
-pio run -e collar -t upload
-pio run -e hub -t upload
+```powershell
+python tools/firmware.py list
+python tools/firmware.py check
+python tools/firmware.py build collar-xiao
+python tools/firmware.py build hub-wio
 ```
+
+Use PlatformIO for XIAO and an activated ESP-IDF 5.5.4 shell for Wio.
+The selector only builds. The XIAO check image stops before hardware setup.
+See the [target guide](docs/firmware/TARGETS.md) for live builds and other boards.
 
 ## Operating Profiles
 

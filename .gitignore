@@ -1,3 +1,4 @@
+.secrets/
 # Per-device ingestion credentials. Keep local-only; do not commit plaintext secrets.
 tools/devices.json
 tools/devices.provision.sql
