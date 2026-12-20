@@ -6,7 +6,7 @@ Seeed XIAO ESP32-S3, Wio SX1262 B2B and L76K. The planned custom collar
 combines nRF52840, SX1262 and Sequans Monarch 2 GM02SP for LTE and GNSS.
 The Nordic and Walter development boards test different parts of that design.
 
-**Radio compatibility** The current XIAO fleet needs its existing TLV receiver.
+**Radio compatibility** New XIAO builds transmit V3 only. Unflashed collars still need the TLV receiver.
 The Wio receives [Data Payload V3](docs/protocol/DATA_PAYLOAD_V3.md).
 Cloud visibility alone does not confirm a direct radio link.
 

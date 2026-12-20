@@ -1,6 +1,6 @@
 set(shared "../../esp-idf-p4/main")
 idf_component_register(
-    SRCS "board.cpp" "radio.cpp" "../../esp-idf-s3/main/main.cpp"
+    SRCS "board.cpp" "radio.cpp" "relay.cpp" "../../esp-idf-s3/main/main.cpp"
          "${shared}/home_hub_cloud.cpp" "${shared}/home_hub_web.cpp"
          "${shared}/home_hub_bluetooth.cpp" "${shared}/home_hub_mdns.cpp"
          "${shared}/home_hub_settings_store.cpp"

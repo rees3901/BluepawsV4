@@ -28,6 +28,7 @@ const WRAPPER_FIELDS = new Set([
   "cell_rsrq_db",
   "cell_sinr_db",
   "payload_b64",
+  "command_window",
 ]);
 
 export type IngestPath = "lora_hub" | "cellular_direct";
@@ -35,6 +36,7 @@ type WrapperIngestPath = IngestPath | "lora_gateway";
 export type LinkType = "lora" | "lte";
 
 export interface TransportMetadata {
+  commandWindow?: boolean;
   ingestPath: IngestPath;
   linkType: LinkType;
   gatewayGuid16: number | null;
@@ -147,6 +149,14 @@ export function parseTlvRequest(value: unknown): ParsedTlvRequest {
   if (body.format !== undefined && body.format !== (packet.protocolVersion === 3 ? "data_payload_v3" : "tlv")) {
     fail("invalid_format", "format disagrees with wire version");
   }
+  if (body.command_window !== undefined && (typeof body.command_window !== "boolean" ||
+      normalizedIngestPath !== "lora_hub" || packet.protocolVersion !== 3)) {
+    fail("invalid_window", "Command windows require a V3 LoRa report");
+  }
+  if (packet.protocolVersion === 3 && packet.txReason === 1 &&
+      (normalizedIngestPath !== "lora_hub" || !packet.destinationId16 || body.command_window)) {
+    fail("invalid_ack", "Expected a directed V3 LoRa result");
+  }
   if (!isCollarId16(packet.sourceId16)) {
     fail("invalid_source_role", "ingestion accepts collar source IDs only");
   }
@@ -163,6 +173,7 @@ export function parseTlvRequest(value: unknown): ParsedTlvRequest {
 
   return {
     metadata: {
+      ...(body.command_window === true ? { commandWindow: true } : {}),
       ingestPath: normalizedIngestPath,
       linkType,
       gatewayGuid16,
@@ -351,10 +362,10 @@ function parseDataPayloadV3(raw: Uint8Array, v: DataView): ParsedTlvPacket {
   const u16 = (i: number) => v.getUint16(i, true);
   const source = u16(1), destination = u16(3), kind = raw[7];
   if (!source || source === 65535 || source === destination) fail("invalid_source", "Invalid v3 address");
-  if (kind !== 0 && kind !== 3 && kind !== 4) fail("invalid_message_type", "Expected v3 collar telemetry");
+  if (kind !== 0 && kind !== 1 && kind !== 3 && kind !== 4) fail("invalid_message_type", "Expected v3 collar telemetry");
   const status = raw[14] & 15, powerProfile = raw[14] >> 4, flags = raw[15];
   if (status > 3 || powerProfile > 4 || flags > 15 || raw[38] > 7 || raw[37] > 100 ||
-      raw.subarray(48, 56).some(Boolean)) fail("invalid_v3_fields", "Invalid v3 state or reserved bytes");
+      raw.subarray(kind === 1 ? 50 : 48, 56).some(Boolean)) fail("invalid_v3_fields", "Invalid v3 state or reserved bytes");
   const valid = u16(16);
   const has = (bit: number) => Boolean(valid & (1 << bit));
   const ranges = [[8,12],[12,14],[18,26],[26,28],[28,30],[30,31],[31,33],[33,34],
@@ -371,6 +382,15 @@ function parseDataPayloadV3(raw: Uint8Array, v: DataView): ParsedTlvPacket {
   const fields: Record<string, unknown> = {
     message_type: kind, valid_fields: valid, payload_flags: flags,
   };
+  if (kind === 1) {
+    if (valid !== 2 || !u16(12) || flags || raw[48] < 1 || raw[48] > 6 ||
+        (raw[48] === 1 ? raw[49] !== powerProfile || raw[49] > 3 : raw[49] !== 0)) {
+      fail("invalid_ack", "Invalid command result");
+    }
+    fields.acked_msg_seq_id = u16(12);
+    fields.action_code = raw[48];
+    fields.action_value = raw[49];
+  }
   if (has(1)) fields.ref_message_seq_id = u16(12);
   if (has(6)) fields.altitude_m = v.getInt16(31,true);
   if (has(7)) fields.gnss_ttff_s = raw[33];
@@ -387,7 +407,7 @@ function parseDataPayloadV3(raw: Uint8Array, v: DataView): ParsedTlvPacket {
   return {
     protocolVersion: 3, sourceId16: source, deviceGuid16: source, destinationId16: destination,
     messageSequenceId: u16(5), timeUnix: v.getUint32(8,true), status, powerProfile,
-    flags: displayFlags, txReason: kind === 3 ? 7 : kind === 4 ? 3 : 0,
+    flags: displayFlags, txReason: kind === 1 ? 1 : kind === 3 ? 7 : kind === 4 ? 3 : 0,
     gnssValid, latitude: gnssValid ? lat / 1e7 : null, longitude: gnssValid ? lon / 1e7 : null,
     batteryMillivolts: has(9) ? u16(35) : null, accuracyMetres: has(3) ? u16(26) : null,
     fixAgeSeconds: has(4) ? u16(28) : null, satelliteCount: has(5) ? raw[30] : null,

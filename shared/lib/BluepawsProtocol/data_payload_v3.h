@@ -39,6 +39,9 @@ struct Payload {
     uint16_t boot{};
     uint8_t action{}, value{}, result{};
 
+    // Only repeat-finder commands use offsets 51..54.
+    uint16_t duration{}, interval{};
+
     bool has(Valid bit) const { return (valid & bit) != 0; }
     bool sane() const {
         if (!source || source == 0xffff || source == destination ||
@@ -48,6 +51,9 @@ struct Payload {
             longitude < -1800000000 || longitude > 1800000000) return false;
         if (!has(Position) && (has(Time) || has(Age) || has(Accuracy) ||
             has(Altitude) || (flags & 4))) return false;
+        if (type == Type::Command && action == 3) {
+            if (duration < 10 || duration > 14400 || interval < 10 || interval > 600) return false;
+        } else if (duration || interval) return false;
         if (type == Type::Ack) return has(Reference);
         if (type == Type::Command) return action != 0 && result == 0;
         return !action && !value && !result;
@@ -102,6 +108,8 @@ inline void body(const Payload &m, uint8_t *b) {
     b[48] = m.action;
     b[49] = m.value;
     b[50] = m.result;
+    put16(b+51, m.duration);
+    put16(b+53, m.interval);
 }
 
 inline bool encode(const Payload &m, const Key &key, Frame &b) {
@@ -145,6 +153,8 @@ bool decode(const uint8_t *b, size_t len, Verify verify, Payload &out) {
     m.action = b[48];
     m.value = b[49];
     m.result = b[50];
+    m.duration = get16(b+51);
+    m.interval = get16(b+53);
     if (!m.sane()) return false;
     uint8_t canonical[body_size];
     body(m, canonical);

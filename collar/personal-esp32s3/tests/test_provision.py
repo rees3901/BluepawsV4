@@ -17,8 +17,22 @@ class ProvisionTests(unittest.TestCase):
         for i in range(3001, 3005):
             text = p.collar_header(self.bundle, i)
             self.assertIn(f'PERSONAL_DEVICE_ID = {i}', text)
-            self.assertIn('PERSONAL_HUB_ID = 0x0030', text)
+            self.assertNotIn('PERSONAL_HUB_ID', text)
             self.assertNotIn('bearer_token', text)
+
+    def test_wio_keys(self):
+        import base64
+        table = p.wio_keys(self.bundle)
+        self.assertEqual(len(table.splitlines()), 4)
+        for device, row in zip(self.bundle["devices"], table.splitlines()):
+            self.assertNotIn(device["bearer_token"], table)
+            ident, values = row[1:-3].split(", {")
+            self.assertEqual(int(ident), device["device_id"])
+            self.assertEqual(bytes(map(int, values.split(","))), base64.b64decode(device["hmac_key_b64"]))
+        self.bundle["devices"].append(self.bundle["devices"][0])
+        with self.assertRaises(ValueError): p.wio_keys(self.bundle)
+        self.bundle["devices"][0]["hmac_key_b64"] = base64.b64encode(bytes(32))
+        with self.assertRaises(ValueError): p.wio_keys(self.bundle)
 
     def test_no_credential_rotation(self):
         sql = p.build_sql(self.bundle, '11111111-2222-3333-4444-555555555555')

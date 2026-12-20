@@ -288,13 +288,22 @@ async function handleTlv(
     return unauthorized(requestId);
   }
 
-  const ackedCommand = packet.txReason === TX_REASON_ACK
-    ? await acknowledgeCommandIfPresent(supabase, packet.deviceGuid16, packet.tlvs, requestId)
-    : null;
-  // Both transports are request/response delivery opportunities. LTE collars
-  // consume this response directly; a Home Hub converts the returned command
-  // to the existing LoRa downlink packet while the collar RX window is open.
-  const pendingCommand = packet.protocolVersion === 3 ? null : await claimNextCommand(
+  // Only act on an authenticated, stored observation. A hub receipt is local
+  // and never completes a command. Retry a failed ACK write on re-ingestion.
+  let ackedCommand: AckedDeviceCommand | null = null;
+  if (packet.txReason === TX_REASON_ACK) {
+    if (packet.protocolVersion === 3) {
+      const result = await confirmV3(supabase, packet);
+      if (result.error) return serviceUnavailable(requestId, "v3_command_ack");
+      ackedCommand = result.data;
+    } else {
+      ackedCommand = await acknowledgeCommandIfPresent(supabase, packet.deviceGuid16, packet.tlvs, requestId);
+    }
+  }
+  const live = metadata.commandWindow && packet.destinationId16 === metadata.gatewayGuid16 &&
+    packet.txReason !== TX_REASON_ACK && !row.duplicate &&
+    Math.abs(Date.now() / 1000 - (metadata.gatewayRxTimeUnix ?? 0)) <= 10;
+  const pendingCommand = packet.protocolVersion === 3 && !live ? null : await claimNextCommand(
     supabase,
     packet.deviceGuid16,
     metadata.ingestPath,
@@ -325,6 +334,28 @@ async function handleTlv(
     received_at: row.received_at,
     request_id: requestId,
   }, row.duplicate ? 200 : 201);
+}
+
+async function confirmV3(db: SupabaseClient, packet: ParsedTlvRequest["packet"]) {
+  const now = new Date().toISOString();
+  const seq = packet.tlvs.acked_msg_seq_id;
+  const action = packet.tlvs.action_code;
+  const profile = ["power_save", "normal", "active", "lost_alert"][packet.powerProfile];
+  const { data, error } = await db.from("device_commands")
+    .select("id,command_type,command_payload").eq("device_id", packet.deviceGuid16)
+    .eq("command_sequence_id", seq).eq("status", "sent").gt("expires_at", now).maybeSingle();
+  if (error || !data) return { data: null, error };
+  const type = data.command_type, args = data.command_payload;
+  const matches = action === 1 ? (
+    (type === "set_profile" && args.profile === profile) ||
+    (type === "enter_lost_alert" && profile === "lost_alert") ||
+    (type === "exit_lost_alert" && (args.fallback_profile ?? "active") === profile)
+  ) : action === 5 ? type === "request_status" : action === 6 ? type === "force_report" :
+    type === "led_find" && args.action === ["", "", "flash", "repeat", "stop"][Number(action)];
+  if (!matches) return { data: null, error: null };
+  return await db.from("device_commands").update({ status: "acked", acknowledged_at: now })
+    .eq("id", data.id).eq("status", "sent").gt("expires_at", now)
+    .select("id,command_sequence_id,command_type,status,acknowledged_at").maybeSingle();
 }
 
 async function claimNextCommand(

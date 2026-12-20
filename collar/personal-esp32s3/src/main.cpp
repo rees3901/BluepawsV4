@@ -22,13 +22,12 @@
 #include <freertos/queue.h>
 
 #ifdef PERSONAL_COMPILE_CHECK
-constexpr uint16_t PERSONAL_DEVICE_ID = 0xFFE1, PERSONAL_HUB_ID = 0xFFF0;
+constexpr uint16_t PERSONAL_DEVICE_ID = 0xFFE1;
 static const uint8_t PERSONAL_HMAC_KEY[32] = {};
 #else
 #include <personal_config.h>
 #endif
 static_assert(PERSONAL_DEVICE_ID > 0 && PERSONAL_DEVICE_ID < 0xFFFF && (PERSONAL_DEVICE_ID & 15), "Invalid collar ID");
-static_assert(PERSONAL_HUB_ID > 0 && PERSONAL_HUB_ID < 0xFFFF && !(PERSONAL_HUB_ID & 15), "Invalid hub ID");
 static_assert(sizeof(PERSONAL_HMAC_KEY) == 32, "HMAC key must be 32 bytes");
 #ifndef PERSONAL_HOME_BLE_ADDRESS
 #define PERSONAL_HOME_BLE_ADDRESS ""
@@ -51,8 +50,12 @@ struct DurableState {
     uint8_t cursor = 0;
     uint16_t owner = PERSONAL_DEVICE_ID;
     uint32_t lostUntil = 0;
-    personal::CommandRecord commands[16] = {};
+    // Preserve the old 16 x 32-byte cache footprint for NVS upgrades and rollback.
+    uint32_t cacheMagic = 0;
+    bluepaws::v3::Applied applied[16]{};
+    uint8_t reserved[380] = {};
 } state;
+static_assert(sizeof(DurableState) == 524, "Preserve field NVS layout");
 struct RetainedState {
     uint32_t magic = STATE_MAGIC;
     uint32_t nextSequence = 0, sequenceEnd = 0;
@@ -67,12 +70,10 @@ struct RetainedState {
 RTC_DATA_ATTR RetainedState retained;
 RTC_DATA_ATTR uint32_t scheduledWakeUtc = 0;
 RTC_DATA_ATTR personal::LedSchedule ledSchedule;
-volatile bool radioEvent = false;
 bool radioReady = false, gpsRunning = false, freshFix = false, gpsFailed = false;
 bool bleReady = false, bootReport = true, buttonReport = false;
 uint32_t lostStartedMs = 0;
-uint8_t report[BP_MAX_PACKET_SIZE];
-uint8_t reportLength = 0;
+using bluepaws::v3::Type;
 bool wakePresencePending = true;
 uint32_t presenceRequests = 0;
 personal::FinderFlash finder;
@@ -122,8 +123,6 @@ void tickFinder() {
     }
 #endif
 }
-void IRAM_ATTR onRadio() { radioEvent = true; }
-
 uint32_t utc() {
     const time_t value = time(nullptr);
     return value >= 1704067200 && value < 4102444800LL ? uint32_t(value) : 0;
@@ -134,8 +133,8 @@ void fatal(const char* message) {
     while (true) delay(1000);
 }
 void saveState() {
-    if (prefs.putBytes("state", &state, sizeof(state)) != sizeof(state)) fatal("[STATE] Save failed; stopped");
     if (prefs.putBytes("led", &ledSchedule, sizeof(ledSchedule)) != sizeof(ledSchedule)) fatal("[LED] Save failed; stopped");
+    if (prefs.putBytes("state", &state, sizeof(state)) != sizeof(state)) fatal("[STATE] Save failed; stopped");
 }
 #ifndef PERSONAL_SEQUENCE_START
 #define PERSONAL_SEQUENCE_START 1
@@ -340,123 +339,115 @@ void advertiseFind() {
     adv->setMinInterval(320); adv->setMaxInterval(320);
     adv->start();
 }
-void armReceive() {
-    radioEvent = false;
-    radio.startReceive();
+namespace link3 = bluepaws::v3;
+bool verifyHub(uint16_t id, const uint8_t* data, size_t n) {
+    if (id != link3::wio) return false;
+    uint8_t tag[8];
+    bp_hmac_sha256_truncated8(PERSONAL_HMAC_KEY, 32, data, n, tag);
+    uint8_t diff = 0;
+    for (unsigned i = 0; i < sizeof(tag); ++i) diff |= tag[i] ^ data[n+i];
+    return !diff;
 }
-bool transmit(const uint8_t* bytes, uint8_t size) {
-    if (!radioReady) return false;
+
+bool applyCommand(const link3::Payload& m) {
+    if (state.cacheMagic != 0x5633434D) {
+        for (auto& item : state.applied) item = {};
+        state.cacheMagic = 0x5633434D;
+        state.cursor = 0;
+    }
+    for (const auto& item : state.applied)
+        if (item.seq == m.sequence)
+            return item.matches(m) && (m.action != link3::Profile || m.value == state.profile);
+
+    switch (m.action) {
+        case link3::Profile:
+            applyProfile(m.value);
+            break;
+        case link3::Flash:
+            if (!PERSONAL_D1_LED) return false;
+            startFinder(BUZZER_CHIRP, 7);
+            break;
+        case link3::Repeat:
+            if (!PERSONAL_D1_LED || !ledSchedule.repeat(utc(), m.duration, m.interval)) return false;
+            serviceLedSchedule();
+            break;
+        case link3::Stop:
+            if (!PERSONAL_D1_LED) return false;
+            ledSchedule.stop();
+            startFinder(BUZZER_OFF);
+            break;
+        case link3::ForceReport:
+            buttonReport = true;
+            ++buttonRequests;
+            break;
+        case link3::Status: break;
+        default: return false;
+    }
+    state.applied[state.cursor++ % 16] = {m.sequence,m.duration,m.interval,m.action,m.value};
+    saveState();
+    return true;
+}
+
+void listenForHub(uint16_t seq) {
+    const uint32_t start = millis();
+    bool received = false;
+    if (radio.startReceive() != RADIOLIB_ERR_NONE) return;
+    while (millis() - start < link3::windowMs) {
+        pumpGps();
+        enforceLostTimeout();
+        delay(5);
+        if (!digitalRead(RADIO_DIO1)) continue;
+        link3::Frame bytes{};
+        link3::Payload m{};
+        if (radio.getPacketLength() == sizeof(bytes) &&
+            radio.readData(bytes, sizeof(bytes)) == RADIOLIB_ERR_NONE &&
+            link3::decode(bytes, sizeof(bytes), verifyHub, m) &&
+            link3::downlink(m, PERSONAL_DEVICE_ID, seq)) {
+            if (m.type == Type::Ack) {
+                received = true;
+                Serial.printf("[V3] Hub received %u\n", seq);
+            } else if (applyCommand(m)) {
+                auto ack = link3::reply(m, nextSequence());
+                ack.action = m.action;
+                ack.value = m.value;
+                ack.profile = state.profile;
+                ack.status = state.profile == PROFILE_LOST ? STATUS_LOST :
+                    retained.home ? STATUS_HOME : STATUS_OUT_AND_ABOUT;
+                delay(120);
+                if (link3::encode(ack, PERSONAL_HMAC_KEY, bytes)) {
+                    const int result = radio.transmit(bytes, sizeof(bytes));
+                    Serial.printf("[V3] Applied command %u ACK TX=%d\n", m.sequence, result);
+                }
+                return;
+            }
+        }
+        if (radio.startReceive() != RADIOLIB_ERR_NONE) break;
+    }
+    radio.standby();
+    if (!received) Serial.println("[V3] No hub receipt");
+}
+
+void sendReport(Type type, bool homeSeen) {
+    if (!radioReady) return;
+    bluepaws::v3::Frame bytes{};
+    const uint16_t seq = nextSequence();
+    if (!personal::report(bytes, PERSONAL_HMAC_KEY, PERSONAL_DEVICE_ID, seq, type,
+                          state.profile, retained.home, homeSeen, gpsFailed, utc(),
+                          {retained.fixTime, retained.lat, retained.lon,
+                           retained.accuracyMetres, retained.satellites})) {
+        Serial.println("[RADIO] Invalid V3 report suppressed");
+        return;
+    }
     radio.standby();
     bool clear = false;
     for (int i = 0; i < LORA_LBT_RETRIES; ++i) {
         if (radio.scanChannel() == RADIOLIB_CHANNEL_FREE) { clear = true; break; }
         delay(random(LORA_LBT_BACKOFF_MIN, LORA_LBT_BACKOFF_MAX));
     }
-    const int16_t result = clear ? radio.transmit(bytes, size) : RADIOLIB_LORA_DETECTED;
-    armReceive();
-    Serial.printf("[RADIO] seq=%u bytes=%u result=%d\n", pkt_msg_seq(bytes), size, result);
-    return result == RADIOLIB_ERR_NONE;
-}
-uint8_t buildPacket(uint8_t* p, uint8_t reason, bool homeSeen, uint16_t ack = 0) {
-    const uint32_t now = utc();
-    const bool presenceOnly = reason == TX_WAKE_CHECKIN;
-    const uint16_t age = personal::fixAge(now, retained.fixTime);
-    const bool valid = !presenceOnly && retained.fixTime && age <= GPS_STALE_THRESHOLD_S && !gpsFailed;
-    const bool atHome = retained.home && state.profile != PROFILE_LOST;
-    const uint8_t flags = personal::gpsReportFlags(presenceOnly, homeSeen, atHome,
-        valid, retained.fixTime != 0, gpsFailed);
-    // Location state is independent of GPS health; faults remain in the flags.
-    uint8_t status = state.profile == PROFILE_LOST ? STATUS_LOST : retained.home ? STATUS_HOME : STATUS_OUT_AND_ABOUT;
-    pkt_init(p, PERSONAL_DEVICE_ID, PERSONAL_HUB_ID, nextSequence(), now, status, state.profile, flags, reason);
-    if (!presenceOnly) pkt_set_gps(p, retained.lat, retained.lon);
-    // No battery divider/fuel gauge is established on this assembly. Zero is
-    // an unmeasured value, NOT an invented voltage. Accuracy is an HDOP x 5
-    // heuristic captured with the accepted position, never from a failed retry.
-    pkt_set_quality(p, 0, presenceOnly ? 0 : retained.accuracyMetres, presenceOnly ? UINT16_MAX : age);
-    pkt_set_sat_count(p, !presenceOnly && retained.fixTime ? retained.satellites : 255);
-    pkt_add_tlv_u16(p, TLV_FW_VER, 0x0100);
-    if (reason == TX_ACK) pkt_add_tlv_u16(p, TLV_ACKED_MSG_SEQ_ID, ack);
-    return personal::sign(p, PERSONAL_HMAC_KEY);
-}
-void flashFind(uint8_t count) {
-    for (uint8_t i = 0; i < min(count, uint8_t(10)); ++i) {
-        digitalWrite(USER_LED, HIGH); delay(70);
-        digitalWrite(USER_LED, LOW); delay(70);
-    }
-}
-void receiveWindow(bool homeSeen) {
-    const uint32_t started = millis();
-    bool acknowledged = false, retried = false;
-    armReceive();
-    while (millis() - started < CMD_LISTEN_WINDOW_MS || finder.active()) {
-        pumpGps(); enforceLostTimeout();
-        if (radioEvent) {
-            radioEvent = false;
-            uint8_t incoming[BP_MAX_PACKET_SIZE] = {};
-            const size_t size = radio.getPacketLength();
-            const int16_t result = size >= BP_MIN_PACKET_SIZE && size <= sizeof(incoming)
-                ? radio.readData(incoming, size) : RADIOLIB_ERR_PACKET_TOO_LONG;
-            armReceive();
-            if (result != RADIOLIB_ERR_NONE) continue;
-            if (personal::receipt(incoming, size, PERSONAL_DEVICE_ID, PERSONAL_HUB_ID, pkt_msg_seq(report))) {
-                if (!acknowledged) startFinder(BUZZER_CHIRP, 4); // Hub receipt, not merely local TX success.
-                acknowledged = true;
-                continue; // Remain listening for the separate cloud command.
-            }
-            const auto action = personal::command(incoming, size, PERSONAL_DEVICE_ID, PERSONAL_HUB_ID,
-                                                    utc(), state.commands, 16, PERSONAL_D1_LED);
-            if (action == personal::CommandResult::Reject) continue;
-            const uint8_t reason = pkt_tx_reason(incoming);
-            bool immediateLedFlash = false;
-            Serial.printf("[COMMAND] seq=%u reason=%u %s\n", pkt_msg_seq(incoming), reason,
-                action == personal::CommandResult::Apply ? "applying" : "duplicate; re-ACK");
-            if (action == personal::CommandResult::Apply) {
-                uint8_t ledAction = 255;
-                const bool ledCommand = reason == TX_CONFIG && pkt_tlv_get_u8(incoming, personal::LedActionTlv, &ledAction);
-                if (ledCommand && ledSchedule.accept(pkt_msg_seq(incoming))) {
-                    uint16_t duration = 0, interval = 60;
-                    pkt_tlv_get_u16(incoming, personal::LedDurationTlv, &duration);
-                    pkt_tlv_get_u16(incoming, personal::LedIntervalTlv, &interval);
-                    if (ledAction == 0) immediateLedFlash = true;
-                    else if (ledAction == 1) ledSchedule.repeat(utc(), duration, interval);
-                    else { ledSchedule.stop(); startFinder(BUZZER_OFF); }
-                    if (prefs.putBytes("led", &ledSchedule, sizeof(ledSchedule)) != sizeof(ledSchedule)) fatal("[LED] persistence failed");
-                    Serial.printf("[LED COMMAND] action=%u duration=%us interval=%us\n", ledAction, duration, interval);
-                } else if (reason == TX_CONFIG && !ledCommand) {
-                    uint8_t profile; pkt_tlv_get_u8(incoming, TLV_PROFILE, &profile);
-                    applyProfile(profile);
-                }
-                auto& record = state.commands[state.cursor++ % 16];
-                record = {};
-                record.sequence = pkt_msg_seq(incoming); record.reason = reason;
-                record.length = pkt_tlv_len(incoming); record.seen = utc();
-                memcpy(record.bytes, incoming + BP_HEADER_SIZE, record.length);
-                // Atomic NVS blob commits profile + duplicate record before ACK.
-                saveState();
-            }
-            uint8_t ack[BP_MAX_PACKET_SIZE];
-            const uint8_t len = buildPacket(ack, TX_ACK, homeSeen, pkt_msg_seq(incoming));
-            transmit(ack, len);
-            if (immediateLedFlash) startFinder(BUZZER_CHIRP, 7);
-            if (reason == TX_INTERRUPT && action == personal::CommandResult::Apply) {
-                startFinder(BUZZER_OFF); // Stop any previous flash before legacy LED delays.
-                uint8_t flashes = 5;
-                pkt_tlv_get_u8(incoming, TLV_LED_FLASH, &flashes);
-#if !PERSONAL_D1_LED
-                flashFind(flashes);
-#endif
-                uint8_t pattern = BUZZER_CHIRP;
-                pkt_tlv_get_u8(incoming, TLV_BUZZER_PATTERN, &pattern);
-                startFinder(pattern);
-            }
-        }
-        if (!acknowledged && !retried && millis() - started >= UPLINK_ACK_WAIT_MS) {
-            retried = true;
-            transmit(report, reportLength); // Exact same bytes, sequence and HMAC.
-        }
-        delay(5);
-    }
-    Serial.printf("[RECEIPT] %s\n", acknowledged ? "hub received" : "not received; no cellular fallback");
+    const int16_t result = clear ? radio.transmit(bytes, sizeof(bytes)) : RADIOLIB_LORA_DETECTED;
+    if (result == RADIOLIB_ERR_NONE) listenForHub(seq);
+    Serial.printf("[RADIO] V3 seq=%u type=%u bytes=%u result=%d\n",
+                  seq, unsigned(type), unsigned(sizeof(bytes)), result);
 }
 void sleepFor(uint16_t seconds, bool preserveCadence = false) {
     // Finish a pending gesture/feedback before sleep; never swallow a report request.
@@ -538,7 +529,7 @@ void setup() {
         reinterpret_cast<void*>(uintptr_t(gestureBusy)), 1, nullptr) != pdPASS)
         fatal("[BUTTON] task allocation failed");
     Serial.printf("[PERSONAL] collar=%u hub=%04X profile=%s; real GNSS, LoRa only\n",
-        PERSONAL_DEVICE_ID, PERSONAL_HUB_ID, bp_profile_name(bp_profile_t(state.profile)));
+        PERSONAL_DEVICE_ID, personal::wioDestination, bp_profile_name(bp_profile_t(state.profile)));
     radioSPI.begin(RADIO_SCK, RADIO_MISO, RADIO_MOSI, RADIO_NSS);
     const int16_t result = radio.begin(LORA_FREQUENCY, LORA_BANDWIDTH, LORA_SPREADING,
         LORA_CODING_RATE, LORA_SYNC_WORD, bp_profile_config(bp_profile_t(state.profile))->tx_power_dBm,
@@ -547,18 +538,14 @@ void setup() {
     Serial.printf("[RADIO] Init result=%d\n", result);
     if (!radioReady) { Serial.printf("[RADIO] Init failed %d\n", result); sleepFor(60); }
     if (radio.setCRC(LORA_CRC_ENABLED) != RADIOLIB_ERR_NONE) { radioReady = false; sleepFor(60); }
-    radio.setDio1Action(onRadio);
     startFinder(BUZZER_CHIRP, 4); // Visible feedback on every hardware wake.
     // Every hardware wake, including a button flicker or LED-only timer,
     // announces presence before any return to sleep or BLE/GNSS acquisition.
-    reportLength = buildPacket(report, TX_WAKE_CHECKIN, false);
-    Serial.println("[WAKE] Presence before BLE/GNSS; previous home state, no position");
-    transmit(report, reportLength);
-    receiveWindow(false);
+    sendReport(Type::Wake, false);
     wakePresencePending = false;
     presenceRequests = buttonRequests;
     if (buttonWake) {
-        // After presence/command RX, a single tap resumes the scheduled sleep.
+        // After wake presence, a single tap resumes the scheduled sleep.
         do { serviceButton(); tickFinder(); delay(5); }
         while (gestureBusy || finder.active() || uxQueueMessagesWaiting(buttonEvents));
         if (!buttonReport) {
@@ -586,11 +573,8 @@ void loop() {
     freshFix = false; gpsFailed = false;
     if (wakePresencePending || (buttonReport && buttonRequests != presenceRequests)) {
         // Presence precedes BLE/GNSS work. Timestamp zero explicitly means no
-        // collar UTC yet; server receipt still establishes liveness.
-        reportLength = buildPacket(report, TX_WAKE_CHECKIN, false);
-        Serial.println("[WAKE] Presence before BLE/GNSS; previous home state, no position");
-        transmit(report, reportLength);
-        receiveWindow(false);
+        // collar UTC yet; Wio reception establishes liveness.
+        sendReport(Type::Wake, false);
         wakePresencePending = false;
         presenceRequests = buttonRequests;
     }
@@ -617,11 +601,9 @@ void loop() {
     // No build-time or invented timestamps: wait for GNSS time on first boot.
     const uint32_t servicedRequests = buttonRequests;
     if (reportDue && (utc() || (retained.home && !gnssDue))) {
-        const uint8_t reason = bootReport ? TX_BOOT : buttonReport ? TX_INTERRUPT :
-            retained.home && !gnssDue ? TX_WAKE_CHECKIN : TX_TELEMETRY;
-        reportLength = buildPacket(report, reason, seen);
-        transmit(report, reportLength);
-        receiveWindow(seen);
+        const Type type = buttonReport ? Type::Requested :
+            retained.home && !gnssDue ? Type::Wake : Type::Report;
+        sendReport(type, seen);
         bootReport = false;
     } else if (!utc()) Serial.println("[TIME] Report suppressed until GNSS UTC is available");
     serviceButton();

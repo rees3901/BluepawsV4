@@ -11,8 +11,7 @@
 #endif
 #ifdef BLUEPAWS_WIO
 #define HOME_HUB_GATEWAY_GUID "0040"
-// Keep receiving the existing collar fleet while it still targets 0020.
-#define HOME_HUB_LORA_DESTINATION "0020"
+#define HOME_HUB_LORA_DESTINATION HOME_HUB_GATEWAY_GUID
 #else
 #define HOME_HUB_GATEWAY_GUID "0020"
 #endif

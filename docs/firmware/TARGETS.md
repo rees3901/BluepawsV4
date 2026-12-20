@@ -29,18 +29,15 @@ configuration before deploying a replacement image.
 
 ## Keep the field fleet working
 
-The old V3 hardware and the new **Data Payload V3** are separate concepts.
-The existing XIAO firmware speaks [TLV v1.2](../protocol/TLV_PROTOCOL_V1_2.md).
-The original deployment targets personal Heltec **0030**. Its exact receiver
-source is [preserved at 5abe25e](https://github.com/rees3901/BluepawsV4/tree/5abe25e/hub/personal-heltec).
-The generic Heltec build above does not include those personal overrides.
+Use [Data Payload V3](../protocol/DATA_PAYLOAD_V3.md) for all new field
+collar firmware, including the future custom board. The RAK and Walter targets
+remain legacy lab tools. Never deploy those images as field replacements.
 
-The Wio uses cloud identity **0040** and currently listens for authenticated
-[Data Payload V3](../protocol/DATA_PAYLOAD_V3.md) reports addressed to **0020**.
-It can display cloud data from the same household. A cloud marker or a Home
-BLE beacon does not establish direct LoRa reception. Keep the existing receiver
-for offline tracking and commands until a separate radio migration has passed
-an offline field test. Changing only the destination cannot translate packets.
+The XIAO target uses Wio **0040** for both RF and cloud. Build the pair
+together with matching keys and the updated ingest-position handler.
+Keep unmigrated collars on the [personal Heltec 0030](https://github.com/rees3901/BluepawsV4/tree/5abe25e/hub/personal-heltec).
+The generic Heltec build above
+lacks the personal overrides. See [pre-migration firmware](https://github.com/rees3901/BluepawsV4/tree/cbc10de/collar/personal-esp32s3).
 
 The XIAO check builds the actual source with hardware startup disabled.
 For a live build, follow the [field instructions](../../collar/personal-esp32s3/README.md)
