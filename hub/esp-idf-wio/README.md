@@ -20,22 +20,26 @@ without checking the attached board. No SD formatting is performed.
 - UART1 listens for checksummed L76K RMC at 9600 baud. Check outdoors.
   The initial map centre is the existing S3 fallback, never a reported fix.
   The first valid fix recentres once. Fixes expire after ten seconds.
-- RF counts authenticated reports addressed to this hub (hex 0020 by
+- RF counts authenticated reports addressed to this hub (hex 0040 by
   default). The SX1262 uses the UK profile in docs/protocol/TLV_PROTOCOL_V1_1.md
   with fixed 64-byte [BluePaws Data Payload v3](../../docs/protocol/DATA_PAYLOAD_V3.md)
   framing. This receiver excludes legacy, cloud-addressed, broadcast,
-  ACK and configuration packets from the map. It does not transmit.
+  ACK and configuration packets from the map. It returns a signed receipt before waiting for cloud delivery.
   For XIAO collars follow the [V3 staging guide](../../collar/personal-esp32s3/README.md).
   To admit local markers add ignored main/collar_keys.inc entries of the
   form {numeric_id, {32 key bytes}}, one per collar. Use actual provisioned
   keys only. Collar percentage comes from valid reported SOC.
   Without SOC the screen shows voltage when available.
   The shared store rejects older observations during a session. No persistent
-  replay protection, RF forwarding or downlinks in this build.
+  replay protection across resets. Online the relay posts signed frames
+  to ingest-position and sends a returned command during the collar window.
+  Off-Grid retains local receipts and mapping. The relay queue holds up to
+  64 frames in RAM, drops the oldest on overflow and clears on restart.
+  Install the antenna before powering a transmitting board.
 - The Wio uses cloud gateway 0040. Keep its own HOME_HUB_GATEWAY_TOKEN
   in ignored main/home_hub_secrets.h. Never copy the P4 token. Rebuild
   home_hub_cloud.cpp after adding a previously absent header (clean build).
-  The RF destination remains 0020 for existing collars. In Home or Portable
+  Rebuild both ends for RF destination 0040. In Home or Portable
   mode with internet access, verify a successful self-report and a matching
   applied revision in hub_presence. Off-Grid suspends cloud requests.
   No demo collars or simulated battery. Speaker,

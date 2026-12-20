@@ -1,11 +1,11 @@
 #pragma once
 #include <bp_config.h>
-#include <data_payload_v3.h>
+#include <v3_link.h>
 
 namespace personal {
 namespace v3 = bluepaws::v3;
 // RF address is independent of the old Heltec provisioning bundle and cloud ID.
-constexpr uint16_t wioDestination = 0x0020;
+constexpr uint16_t wioDestination = v3::wio;
 
 struct Fix {
     uint32_t time;

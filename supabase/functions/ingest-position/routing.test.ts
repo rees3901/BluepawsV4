@@ -34,16 +34,24 @@ function packet(destination: number) {
 function harness(options: { family?: string | null; enabled?: boolean; lookupError?: boolean } = {}) {
   let handler: (request: Request) => Promise<Response>;
   let ingestions = 0;
+  let claims = 0;
+  const queued = { id: "cmd", device_id: 1001, command_sequence_id: 19, status: "pending",
+    command_type: "set_profile", command_payload: { profile: "active" },
+    expires_at: new Date(Date.now() + 60000).toISOString() };
   let gatewayLookups = 0;
   const seen = new Set<string>();
   const db = {
     from(table: string) {
+      let update: object | undefined;
       const filters: Record<string, unknown> = {};
       return {
         select() { return this; },
+        update(patch: object) { update = patch; return this; },
+        gt(key: string, at: string) { assert.equal(key, "expires_at"); assert(queued.expires_at > at); return this; },
         eq(key: string, value: unknown) { filters[key] = value; return this; },
         async maybeSingle() {
           let row: Record<string, unknown> | null = null;
+          if (table === "device_commands") row = queued;
           if (table === "devices") row = { device_id: 1001, enabled: true, household_id: "family-a" };
           if (table === "device_ingest_credentials") row = { device_id: 1001, enabled: true, token_hash: hash(TOKEN) };
           if (table === "gateway_ingest_credentials") row = { gateway_guid16: 16, enabled: true, token_hash: hash(HUB_TOKEN) };
@@ -54,11 +62,17 @@ function harness(options: { family?: string | null; enabled?: boolean; lookupErr
               household_id: options.family === undefined ? "family-a" : options.family };
           }
           if (!row || Object.entries(filters).some(([key, value]) => row![key] !== value)) row = null;
+          if (row && update) Object.assign(row, update);
           return { data: row, error: null };
         },
       };
     },
     async rpc(name: string, args: Record<string, unknown>) {
+      if (name === "bluepaws_claim_next_device_command" && args.requested_transport === "lora_hub") {
+        claims++;
+        queued.status = "sent";
+        return { data: [queued], error: null };
+      }
       if (name !== "ingest_tlv_observation") return { data: [], error: null };
       ingestions++;
       // Stand-in for the existing SQL HMAC/dedup checks: assert the handler
@@ -80,17 +94,23 @@ function harness(options: { family?: string | null; enabled?: boolean; lookupErr
     Deno: { env: { get: () => "synthetic-only" }, serve: (fn: typeof handler) => { handler = fn; } },
   });
   return {
+    get claims() { return claims; },
+    queued,
     get ingestions() { return ingestions; },
     get gatewayLookups() { return gatewayLookups; },
-    async send(destination = 16, route = "cellular_direct", token = TOKEN, corrupt = false, v3 = false) {
+    async send(destination = 16, route = "cellular_direct", token = TOKEN, corrupt = false, v3 = false, window = false, ack = 0, age = 0) {
       const raw = v3 ? new Uint8Array(64) : packet(destination);
       if (v3) {
         raw.set([3, 233, 3, destination, 0, 42, 0, 3]);
+        if (ack) {
+          raw[7] = 1; raw[12] = ack; raw[14] = 0x21; raw[16] = 2;
+          raw[48] = 1; raw[49] = 2;
+        }
         raw.set(createHmac("sha256", KEY).update(raw.subarray(0, 56)).digest().subarray(0, 8), 56);
       }
       if (corrupt) raw[raw.length - 1] ^= 1;
       const wrapper = route === "cellular_direct" ? { link_type: "lte" } :
-        { link_type: "lora", gateway_guid16: "0010", gateway_rx_time_unix: 1_786_537_811 };
+        { link_type: "lora", gateway_guid16: "0010", gateway_rx_time_unix: Math.floor(Date.now()/1000) - age, ...(window ? { command_window: true } : {}) };
       return handler!(new Request("https://local.invalid/ingest-position", {
         method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify({ format: v3 ? "data_payload_v3" : "tlv", ingest_path: route, ...wrapper, payload_b64: tlv.bytesToBase64(raw) }),
@@ -170,4 +190,31 @@ test("Wio reference packet, fixed length, optional fields and control separation
   assert.equal(wake.batteryMillivolts, null);
   assert.equal(wake.latitude, null);
   assert.equal(wake.txReason, 7);
+});
+
+test("only a fresh authenticated V3 window claims a command, only its signed result completes it", async () => {
+  const h = harness();
+  const send = (ack = 0, corrupt = false) => h.send(16, "lora_hub", HUB_TOKEN, corrupt, true, !ack, ack);
+  assert.equal((await send(0,true)).status, 401);
+  assert.equal(h.claims, 0);
+  assert.equal((await (await send()).json()).command.sequence_id, 19);
+  assert.equal((await send()).status, 200);
+  assert.equal(h.claims, 1);
+  assert.equal((await send(19,true)).status, 401);
+  assert.equal((await (await send(18)).json()).acked_command, null);
+  assert.equal(h.queued.status, "sent");
+  assert.equal((await (await send(19)).json()).acked_command.status, "acked");
+  assert.equal(h.claims, 1);
+});
+
+test("offline replay, omitted window and cancelled commands cannot dispatch or complete", async () => {
+  const h = harness();
+  await h.send(16,"lora_hub",HUB_TOKEN,false,true,true,0,60);
+  assert.equal(h.claims,0);
+  const other = harness();
+  await other.send(16,"lora_hub",HUB_TOKEN,false,true);
+  assert.equal(other.claims,0);
+  h.queued.status="cancelled";
+  await h.send(16,"lora_hub",HUB_TOKEN,false,true,false,19);
+  assert.equal(h.queued.status,"cancelled");
 });

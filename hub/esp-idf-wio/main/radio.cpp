@@ -1,4 +1,7 @@
 #include "radio.h"
+#include "relay.h"
+#include "esp_log.h"
+#include <ctime>
 #include "packet.h"
 #include "home_hub_config.h"
 #include "driver/spi_master.h"
@@ -48,6 +51,8 @@ bool command(std::initializer_list<uint8_t> tx,uint8_t *reply=nullptr,size_t cou
 
 bool configure() {
     spi_bus_config_t pins{};
+    // SX1262 ReadBuffer needs 3 command bytes plus the 64-byte V3 frame.
+    pins.max_transfer_sz=72;
     pins.sclk_io_num=4;
     pins.miso_io_num=5;
     pins.mosi_io_num=6;
@@ -91,19 +96,81 @@ bool authenticate(uint16_t source, const uint8_t *buf, size_t body) {
            mbedtls_ct_memcmp(digest,buf+body,v3::tag_size)==0;
 }
 
-void receive() {
-    uint8_t meta[2], buf[v3::size], signal[3];
-    if(!command({0x13,0},meta,2)||meta[0]!=sizeof(buf)) return;
-    CatTelemetry t{};
-    if(!command({0x1e,meta[1],0},buf,meta[0]) ||
-       !packet::decode_report(buf,meta[0],gateway,authenticate,t)) return;
-    ++packets;
-    t.received_at_ms=esp_timer_get_time()/1000;
-    if(command({0x14,0},signal,3)) {
-        t.rssi=-signal[0]/2;
-        t.snr=int8_t(signal[1])/4.f;
+static_assert(gateway == v3::wio);
+uint16_t receiptSequence;
+
+// SX1262 SPI is owned only by the radio task. Reserve a conservative
+// 1 second per 64-byte SF10 transmission in a rolling hour.
+bool budget(int64_t now) {
+    static int64_t sent[350]{};
+    static unsigned slot = 0;
+    if (sent[slot] && now - sent[slot] < 3600000000LL) return false;
+    sent[slot] = now;
+    slot = (slot + 1) % std::size(sent);
+    return true;
+}
+
+bool transmit(const v3::Payload& m) {
+    const auto *key = std::find_if(std::begin(keys),std::end(keys),
+        [&](const CollarKey& k){ return k.id == m.destination; });
+    v3::Frame frame{};
+    if (key == std::end(keys) || !v3::encode(m,key->bytes,frame) ||
+        !budget(esp_timer_get_time())) return false;
+    uint8_t tx[66]{0x0e,0};
+    memcpy(tx+2,frame,sizeof(frame));
+    spi_transaction_t t{};
+    t.tx_buffer = tx;
+    t.length = sizeof(tx)*8;
+    bool done = false;
+    if (command({0x80,0}) && command({0x95,2,2,0,1}) &&
+        command({0x8e,22,4}) && command({8,2,1,0,0,0,0,0,0}) &&
+        command({2,255,255}) && command({0xc0,0}) &&
+        spi_device_polling_transmit(radio,&t)==ESP_OK &&
+        command({0x83,1,0,0})) {
+        const auto end = esp_timer_get_time()+1200000;
+        while (esp_timer_get_time()<end) {
+            vTaskDelay(1);
+            uint8_t irq[2]{};
+            if (!command({0x12,0},irq,2) || (irq[0]&2)) break;
+            if (irq[1]&1) { done=true; break; }
+        }
     }
-    xQueueSend(reports,&t,0);
+    if (!command({0x80,0}) || !command({2,255,255}) ||
+        !command({8,0,0x62,0,0,0,0,0,0}) || !command({0x82,255,255,255})) {
+        ESP_LOGE("rf","RX restore failed");
+        return false;
+    }
+    return done;
+}
+
+void receive() {
+    uint8_t meta[2], signal[3];
+    relay::Report report{};
+    auto& buf=report.frame;
+    if(!command({0x13,0},meta,2)||meta[0]!=sizeof(buf) ||
+       !command({0x1e,meta[1],0},buf,meta[0])) return;
+    report.receivedUs=esp_timer_get_time();
+    CatTelemetry t{};
+    v3::Payload m{};
+    if (!v3::decode(buf,sizeof(buf),authenticate,m) || m.destination!=gateway || !(m.source&15)) return;
+    const bool result=v3::applied(m);
+    if (!result && !packet::decode_report(buf,sizeof(buf),gateway,authenticate,t)) return;
+    ++packets;
+    if(command({0x14,0},signal,3)) {
+        report.rssi=-signal[0]/2;
+        report.snr=int8_t(signal[1])/4.f;
+    }
+    if (!result) {
+        t.received_at_ms=report.receivedUs/1000;
+        t.rssi=report.rssi;
+        t.snr=report.snr;
+        if (xQueueSend(reports,&t,0)!=pdTRUE) ESP_LOGW("rf","Map queue full");
+    }
+    relay::enqueue(report);
+    if (!result) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        if (!transmit(v3::reply(m,++receiptSequence))) ESP_LOGW("rf","Receipt TX skipped or failed");
+    }
 }
 void listen(void *) {
     if(configure()) {
@@ -112,9 +179,14 @@ void listen(void *) {
             vTaskDelay(pdMS_TO_TICKS(50));
             uint8_t irq[2];
             if(!command({0x12,0},irq,2)) break;
-            if(!irq[1]) continue;
-            if((irq[1]&0x62)==2) receive();
-            if(!command({2,irq[0],irq[1]})) break;
+            if (irq[0] || irq[1]) {
+                if(!command({2,irq[0],irq[1]})) break;
+                if((irq[1]&0x62)==2) receive();
+            }
+            relay::Command next{};
+            if (relay::pending(next) && esp_timer_get_time()<next.deadlineUs &&
+                time(nullptr)<next.expires && !transmit(next.message))
+                ESP_LOGW("rf","Command TX skipped or failed");
         }
     }
     packets=-1;
@@ -123,6 +195,7 @@ void listen(void *) {
 } // namespace
 
 void radio_start() {
+    relay::start();
     reports=xQueueCreate(8,sizeof(bluepaws::CatTelemetry));
     if(reports) xTaskCreate(listen,"sx1262_rx",6144,nullptr,3,nullptr);
 }

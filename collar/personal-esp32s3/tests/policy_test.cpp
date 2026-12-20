@@ -14,7 +14,7 @@ int main() {
         return id == 3001 && !memcmp(tag, p+n, sizeof(tag));
     };
     CatTelemetry t{};
-    auto read = [&]() { return packet::decode_report(b, sizeof(b), 0x0020, verify, t); };
+    auto read = [&]() { return packet::decode_report(b, sizeof(b), 0x0040, verify, t); };
     personal::Fix fix{1791061200, 519059786, -22394294, 10, 8};
     auto send = [&](v3::Type type, uint32_t now, bool failed = false, uint16_t seq = 65432) {
         assert(personal::report(b, key, 3001, seq, type, PROFILE_NORMAL,
@@ -42,5 +42,29 @@ int main() {
     assert(read() && t.flags == 1 && t.status_code == STATUS_HOME);
     assert(!personal::report(b,key,3001,1,v3::Type::Ack,1,false,false,false,0,fix));
     assert(!personal::report(b,key,3008,1,v3::Type::Report,1,false,false,false,0,fix));
+    v3::Payload uplink{};
+    uplink.source=3001; uplink.destination=v3::wio;
+    auto cmd=v3::reply(uplink,19);
+    assert(v3::downlink(cmd,3001,0));
+    assert(!v3::downlink(cmd,3002,0) && !v3::downlink(cmd,3001,1));
+    cmd.type=v3::Type::Command;
+    cmd.action=v3::Repeat;
+    assert(!v3::downlink(cmd,3001,0));
+    cmd.duration=600; cmd.interval=60;
+    assert(v3::downlink(cmd,3001,0) && v3::encode(cmd,key,b));
+    auto hubVerify=[&](uint16_t id,const uint8_t* data,size_t n) {
+        return id==v3::wio && verify(3001,data,n);
+    };
+    v3::Payload decoded{};
+    assert(v3::decode(b,sizeof(b),hubVerify,decoded));
+    v3::Applied cached{19,600,60,v3::Repeat,0};
+    assert(cached.matches(decoded));
+    b[51]^=1;
+    assert(!v3::decode(b,sizeof(b),hubVerify,decoded));
+    auto result=v3::reply(cmd,20);
+    result.action=v3::Repeat;
+    assert(v3::applied(result) && v3::encode(result,key,b) && !read());
+    result.result=1;
+    assert(!v3::applied(result));
     puts("PASS: XIAO to Wio Data Payload V3");
 }

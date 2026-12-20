@@ -51,7 +51,9 @@ struct DurableState {
     uint16_t owner = PERSONAL_DEVICE_ID;
     uint32_t lostUntil = 0;
     // Preserve the old 16 x 32-byte cache footprint for NVS upgrades and rollback.
-    uint8_t reserved[512] = {};
+    uint32_t cacheMagic = 0;
+    bluepaws::v3::Applied applied[16]{};
+    uint8_t reserved[380] = {};
 } state;
 static_assert(sizeof(DurableState) == 524, "Preserve field NVS layout");
 struct RetainedState {
@@ -131,8 +133,8 @@ void fatal(const char* message) {
     while (true) delay(1000);
 }
 void saveState() {
-    if (prefs.putBytes("state", &state, sizeof(state)) != sizeof(state)) fatal("[STATE] Save failed; stopped");
     if (prefs.putBytes("led", &ledSchedule, sizeof(ledSchedule)) != sizeof(ledSchedule)) fatal("[LED] Save failed; stopped");
+    if (prefs.putBytes("state", &state, sizeof(state)) != sizeof(state)) fatal("[STATE] Save failed; stopped");
 }
 #ifndef PERSONAL_SEQUENCE_START
 #define PERSONAL_SEQUENCE_START 1
@@ -337,6 +339,94 @@ void advertiseFind() {
     adv->setMinInterval(320); adv->setMaxInterval(320);
     adv->start();
 }
+namespace link3 = bluepaws::v3;
+bool verifyHub(uint16_t id, const uint8_t* data, size_t n) {
+    if (id != link3::wio) return false;
+    uint8_t tag[8];
+    bp_hmac_sha256_truncated8(PERSONAL_HMAC_KEY, 32, data, n, tag);
+    uint8_t diff = 0;
+    for (unsigned i = 0; i < sizeof(tag); ++i) diff |= tag[i] ^ data[n+i];
+    return !diff;
+}
+
+bool applyCommand(const link3::Payload& m) {
+    if (state.cacheMagic != 0x5633434D) {
+        for (auto& item : state.applied) item = {};
+        state.cacheMagic = 0x5633434D;
+        state.cursor = 0;
+    }
+    for (const auto& item : state.applied)
+        if (item.seq == m.sequence)
+            return item.matches(m) && (m.action != link3::Profile || m.value == state.profile);
+
+    switch (m.action) {
+        case link3::Profile:
+            applyProfile(m.value);
+            break;
+        case link3::Flash:
+            if (!PERSONAL_D1_LED) return false;
+            startFinder(BUZZER_CHIRP, 7);
+            break;
+        case link3::Repeat:
+            if (!PERSONAL_D1_LED || !ledSchedule.repeat(utc(), m.duration, m.interval)) return false;
+            serviceLedSchedule();
+            break;
+        case link3::Stop:
+            if (!PERSONAL_D1_LED) return false;
+            ledSchedule.stop();
+            startFinder(BUZZER_OFF);
+            break;
+        case link3::ForceReport:
+            buttonReport = true;
+            ++buttonRequests;
+            break;
+        case link3::Status: break;
+        default: return false;
+    }
+    state.applied[state.cursor++ % 16] = {m.sequence,m.duration,m.interval,m.action,m.value};
+    saveState();
+    return true;
+}
+
+void listenForHub(uint16_t seq) {
+    const uint32_t start = millis();
+    bool received = false;
+    if (radio.startReceive() != RADIOLIB_ERR_NONE) return;
+    while (millis() - start < link3::windowMs) {
+        pumpGps();
+        enforceLostTimeout();
+        delay(5);
+        if (!digitalRead(RADIO_DIO1)) continue;
+        link3::Frame bytes{};
+        link3::Payload m{};
+        if (radio.getPacketLength() == sizeof(bytes) &&
+            radio.readData(bytes, sizeof(bytes)) == RADIOLIB_ERR_NONE &&
+            link3::decode(bytes, sizeof(bytes), verifyHub, m) &&
+            link3::downlink(m, PERSONAL_DEVICE_ID, seq)) {
+            if (m.type == Type::Ack) {
+                received = true;
+                Serial.printf("[V3] Hub received %u\n", seq);
+            } else if (applyCommand(m)) {
+                auto ack = link3::reply(m, nextSequence());
+                ack.action = m.action;
+                ack.value = m.value;
+                ack.profile = state.profile;
+                ack.status = state.profile == PROFILE_LOST ? STATUS_LOST :
+                    retained.home ? STATUS_HOME : STATUS_OUT_AND_ABOUT;
+                delay(120);
+                if (link3::encode(ack, PERSONAL_HMAC_KEY, bytes)) {
+                    const int result = radio.transmit(bytes, sizeof(bytes));
+                    Serial.printf("[V3] Applied command %u ACK TX=%d\n", m.sequence, result);
+                }
+                return;
+            }
+        }
+        if (radio.startReceive() != RADIOLIB_ERR_NONE) break;
+    }
+    radio.standby();
+    if (!received) Serial.println("[V3] No hub receipt");
+}
+
 void sendReport(Type type, bool homeSeen) {
     if (!radioReady) return;
     bluepaws::v3::Frame bytes{};
@@ -355,7 +445,7 @@ void sendReport(Type type, bool homeSeen) {
         delay(random(LORA_LBT_BACKOFF_MIN, LORA_LBT_BACKOFF_MAX));
     }
     const int16_t result = clear ? radio.transmit(bytes, sizeof(bytes)) : RADIOLIB_LORA_DETECTED;
-    // The Wio is receive-only. Never infer delivery or retry for a missing ACK.
+    if (result == RADIOLIB_ERR_NONE) listenForHub(seq);
     Serial.printf("[RADIO] V3 seq=%u type=%u bytes=%u result=%d\n",
                   seq, unsigned(type), unsigned(sizeof(bytes)), result);
 }

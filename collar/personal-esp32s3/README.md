@@ -2,15 +2,14 @@
 
 New builds send only [Data Payload V3](../../docs/protocol/DATA_PAYLOAD_V3.md)
 to the Wio Tracker L2 Pro. The old Heltec receiver cannot use these frames.
-Keep deployed collars on [their previous firmware](https://github.com/rees3901/BluepawsV4/tree/cbc10de/collar/personal-esp32s3)
-if remote profile changes, finder commands or cloud relay are required.
-The Wio currently provides local reception only.
+Keep the Heltec and [previous firmware](https://github.com/rees3901/BluepawsV4/tree/cbc10de/collar/personal-esp32s3)
+available until each unit passes the radio and cloud checks below.
 
 ## Stage one collar first
 
 1. Preserve the original firmware and private headers. Use the existing
    provisioned collar ID and source key. The XIAO ignores the old header's
-   PERSONAL_HUB_ID. The Wio listens at RF 0020 and uses cloud ID 0040.
+   PERSONAL_HUB_ID. The Wio listens at RF 0040 and uses cloud ID 0040.
 2. From the root of a private checkout containing this project's existing
    ignored .secrets/credentials.json, run
    `python collar/personal-esp32s3/provision.py --export-wio-keys`.
@@ -25,6 +24,11 @@ The Wio currently provides local reception only.
    Check the correct marker, time and subsequent sleep/wake updates.
    A local transmit success cannot confirm reception. Keep the Heltec running
    for every remaining unconverted collar.
+5. Verify a signed receipt on the serial console. In Home or Portable mode
+   check the LoRa observation in Supabase. Queue a profile change, verify
+   the ACK and the next profile report, then restore the original profile.
+   Test flash, repeat and stop on a fitted D1 collar only. Check the cloud
+   queue after an interrupted connection and the next scheduled wake.
 
 ## Hardware and references
 
@@ -43,9 +47,12 @@ Vendor references: [ESP32-S3 B2B kit](https://wiki.seeedstudio.com/wio_sx1262_wi
 
 The shared UK radio profile carries a single signed 64-byte frame per send.
 Every wake starts with presence only. Scheduled location reports use type 0,
-wake check-ins type 3 and user requests type 4. There is no legacy fallback,
-ACK wait, automatic receipt retry or downlink parser. NVS retains the existing
-profile and sequence reservations. The old command cache space remains reserved.
+wake check-ins type 3 and user requests type 4. The collar listens for ten
+seconds after each successful report. A signed receipt confirms local reception.
+The collar accepts only a command referencing that report. It saves its profile
+and a 16-entry command history in the existing NVS layout, then sends a signed
+command ACK. A retry can recover a lost ACK without repeating the action.
+A missing receipt is logged. The next scheduled report opens another window.
 
 Position reports carry the retained fix timestamp. Unknown or future fixes are
 omitted. Failed acquisition or age over 60 seconds marks a retained fix stale.

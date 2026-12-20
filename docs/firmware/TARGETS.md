@@ -33,11 +33,10 @@ Use [Data Payload V3](../protocol/DATA_PAYLOAD_V3.md) for all new field
 collar firmware, including the future custom board. The RAK and Walter targets
 remain legacy lab tools. Never deploy those images as field replacements.
 
-The XIAO target sends V3 only to Wio RF address **0020** (cloud ID **0040**).
-The Wio must have the matching collar keys. Its radio is receive-only.
-Keep collars requiring remote commands or cloud relay on their existing
-firmware with the [personal Heltec 0030](https://github.com/rees3901/BluepawsV4/tree/5abe25e/hub/personal-heltec)
-until those features are available on Wio. The generic Heltec build above
+The XIAO target uses Wio **0040** for both RF and cloud. Build the pair
+together with matching keys and the updated ingest-position handler.
+Keep unmigrated collars on the [personal Heltec 0030](https://github.com/rees3901/BluepawsV4/tree/5abe25e/hub/personal-heltec).
+The generic Heltec build above
 lacks the personal overrides. See [pre-migration firmware](https://github.com/rees3901/BluepawsV4/tree/cbc10de/collar/personal-esp32s3).
 
 The XIAO check builds the actual source with hardware startup disabled.
