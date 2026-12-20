@@ -13,6 +13,8 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/idf_additions.h"
+#include "esp_heap_caps.h"
 #include "mbedtls/base64.h"
 #include "cJSON.h"
 #include <ctime>
@@ -154,9 +156,11 @@ void worker(void*) {
 
 void start() {
     if (strlen(HOME_HUB_GATEWAY_TOKEN)<16) return;
-    uplinks=xQueueCreate(64,sizeof(Report));
-    downlinks=xQueueCreate(8,sizeof(Command));
-    if (!uplinks || !downlinks || xTaskCreate(worker,"rf_relay",14336,nullptr,3,nullptr)!=pdPASS) {
+    // Keep internal RAM available for Wi-Fi and the local HTTP server.
+    constexpr auto caps=MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+    uplinks=xQueueCreateWithCaps(64,sizeof(Report),caps);
+    downlinks=xQueueCreateWithCaps(8,sizeof(Command),caps);
+    if (!uplinks || !downlinks || xTaskCreateWithCaps(worker,"rf_relay",14336,nullptr,3,nullptr,caps)!=pdPASS) {
         ESP_LOGE("relay","Relay unavailable");
         uplinks=nullptr;
     }
